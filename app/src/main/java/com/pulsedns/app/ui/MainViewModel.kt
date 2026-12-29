@@ -17,8 +17,10 @@ import com.pulsedns.app.model.DnsUrlValidator
 import com.pulsedns.app.model.ServerTestResult
 import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
-import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardConfigHelper
+import com.pulsedns.app.model.WireGuardDnsPreset
+import com.pulsedns.app.model.WireGuardHealthStatus
+import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTrafficStats
 import com.pulsedns.app.net.CloudflareWarpProvisioner
 import com.pulsedns.app.net.DohClient
@@ -41,6 +43,7 @@ data class MainUiState(
     val activeWgProfile: WireGuardProfile? = null,
     val stats: VpnStats = VpnStats(),
     val wgStats: WireGuardTrafficStats = WireGuardTrafficStats(),
+    val wgHealthStatus: WireGuardHealthStatus = WireGuardHealthStatus.Idle,
     val lastError: String? = null,
     val testResult: ServerTestResult = ServerTestResult.Idle,
     val infoMessage: String? = null,
@@ -93,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         VpnStateHolder.activeWgProfile,
         VpnStateHolder.stats,
         VpnStateHolder.wgStats,
+        VpnStateHolder.wgHealthStatus,
         VpnStateHolder.lastError
     ) { values ->
         VpnRuntimeSnapshot(
@@ -102,7 +106,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeWgProfile = values[3] as WireGuardProfile?,
             stats = values[4] as VpnStats,
             wgStats = values[5] as WireGuardTrafficStats,
-            lastError = values[6] as String?
+            wgHealthStatus = values[6] as WireGuardHealthStatus,
+            lastError = values[7] as String?
         )
     }
 
@@ -157,6 +162,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeWgProfile = runtime.activeWgProfile,
             stats = runtime.stats,
             wgStats = runtime.wgStats,
+            wgHealthStatus = runtime.wgHealthStatus,
             lastError = runtime.lastError,
             testResult = extras.first,
             infoMessage = extras.second,
@@ -258,7 +264,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             provisioningWarpFlow.value = true
             VpnStateHolder.clearError()
             try {
-                val count = uiState.value.wgSettings.profiles.count {
+                val wgSettings = uiState.value.wgSettings
+                val tuning = wgSettings.tuning
+                val count = wgSettings.profiles.count {
                     it.name.startsWith("Cloudflare WARP", ignoreCase = true)
                 }
                 val label = if (count == 0) {
@@ -268,6 +276,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val result = CloudflareWarpProvisioner.provisionFreeWarpProfile(
+                    customPort = tuning.preferredWarpPort,
+                    ipv4Only = tuning.ipv4Only,
+                    mtu = tuning.mtu,
+                    dns = tuning.dnsPreset.dnsValue,
                     profileName = label
                 )
                 if (result.isSuccess) {
@@ -281,7 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     wgRepo.setActiveMode(AppProtectionMode.WIREGUARD_VPN)
                     selectedTabFlow.value = AppProtectionMode.WIREGUARD_VPN
-                    infoMessageFlow.value = "'${saved.name}' oluşturuldu ve seçildi! Bağlanmak için güç düğmesine dokunun."
+                    infoMessageFlow.value = "'${saved.name}' düşük hız ayarlarıyla oluşturuldu (Port ${tuning.preferredWarpPort} • MTU ${tuning.mtu} • IPv4). Bağlanmak için güç düğmesine dokunun."
                 } else {
                     VpnStateHolder.setError(
                         result.exceptionOrNull()?.message
@@ -291,6 +303,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 provisioningWarpFlow.value = false
             }
+        }
+    }
+
+    fun setWgIpv4Only(enabled: Boolean) {
+        viewModelScope.launch {
+            wgRepo.setIpv4Only(enabled)
+            reloadWgIfRunning()
+        }
+    }
+
+    fun setWgMtu(mtu: Int) {
+        viewModelScope.launch {
+            wgRepo.setMtu(mtu)
+            reloadWgIfRunning()
+        }
+    }
+
+    fun setWgPreferredPort(port: Int) {
+        viewModelScope.launch {
+            wgRepo.setPreferredWarpPort(port)
+            reloadWgIfRunning()
+        }
+    }
+
+    fun setWgDnsPreset(preset: WireGuardDnsPreset) {
+        viewModelScope.launch {
+            wgRepo.setDnsPreset(preset)
+            reloadWgIfRunning()
+        }
+    }
+
+    fun optimizeWireGuardConnection() {
+        wgManager.optimizeCurrentProfileAsync()
+    }
+
+    fun recheckWireGuardHealth() {
+        wgManager.recheckHealthAsync()
+    }
+
+    private suspend fun reloadWgIfRunning() {
+        if (isWireGuardRunning()) {
+            val selected = wgRepo.getCurrentSettings().selectedProfile ?: return
+            wgManager.connect(selected)
         }
     }
 
@@ -541,6 +596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val activeWgProfile: WireGuardProfile?,
         val stats: VpnStats,
         val wgStats: WireGuardTrafficStats,
+        val wgHealthStatus: WireGuardHealthStatus,
         val lastError: String?
     )
 

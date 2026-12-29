@@ -63,6 +63,7 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,8 +100,11 @@ import com.pulsedns.app.model.ServerTestResult
 import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
 import com.pulsedns.app.model.WireGuardConfigHelper
+import com.pulsedns.app.model.WireGuardDnsPreset
+import com.pulsedns.app.model.WireGuardHealthStatus
 import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTrafficStats
+import com.pulsedns.app.model.WireGuardTuningOptions
 import com.pulsedns.app.ui.theme.AmberConnecting
 import com.pulsedns.app.ui.theme.CoralError
 import com.pulsedns.app.ui.theme.EmeraldPrimary
@@ -122,6 +126,12 @@ fun MainScreen(
     onGenerateFreeWarp: () -> Unit,
     onSelectWireGuardProfile: (WireGuardProfile) -> Unit,
     onDeleteWireGuardProfile: (String) -> Unit,
+    onSetWgIpv4Only: (Boolean) -> Unit,
+    onSetWgMtu: (Int) -> Unit,
+    onSetWgPreferredPort: (Int) -> Unit,
+    onSetWgDnsPreset: (WireGuardDnsPreset) -> Unit,
+    onOptimizeWireGuard: () -> Unit,
+    onRecheckWireGuardHealth: () -> Unit,
     onImportConfFile: () -> Unit,
     onScanQrCode: () -> Unit,
     onPasteWireGuardConfig: (name: String, rawConfig: String) -> String?,
@@ -284,6 +294,7 @@ fun MainScreen(
                 ProtectionHeroCard(
                     mode = selectedMode,
                     connectionState = displayedConnectionState,
+                    wgHealthStatus = uiState.wgHealthStatus,
                     targetLabel = when (selectedMode) {
                         AppProtectionMode.DNS_ONLY -> (uiState.activeServer ?: selectedServer).name
                         AppProtectionMode.WIREGUARD_VPN -> (uiState.activeWgProfile ?: selectedWgProfile)?.name
@@ -291,7 +302,9 @@ fun MainScreen(
                     },
                     otherModeHint = otherModeRunningBanner,
                     canStart = selectedMode == AppProtectionMode.DNS_ONLY || selectedWgProfile != null,
-                    onToggleVpn = onToggleVpn
+                    onToggleVpn = onToggleVpn,
+                    onOptimizeWireGuard = onOptimizeWireGuard,
+                    onRecheckHealth = onRecheckWireGuardHealth
                 )
             }
 
@@ -370,6 +383,21 @@ fun MainScreen(
                     ) {
                         LiveWireGuardStatsRow(stats = uiState.wgStats)
                     }
+                }
+
+                // Low-Speed / ISP-Throttling Optimizer Card
+                item(key = "wg_low_speed_card") {
+                    WireGuardLowSpeedCard(
+                        tuning = uiState.wgSettings.tuning,
+                        isBusy = uiState.wgHealthStatus is WireGuardHealthStatus.Optimizing ||
+                            uiState.wgHealthStatus is WireGuardHealthStatus.Verifying,
+                        hasProfile = selectedWgProfile != null,
+                        onToggleIpv4Only = onSetWgIpv4Only,
+                        onSelectMtu = onSetWgMtu,
+                        onSelectPort = onSetWgPreferredPort,
+                        onSelectDns = onSetWgDnsPreset,
+                        onOptimizeClick = onOptimizeWireGuard
+                    )
                 }
 
                 // Import action bar (One-tap Free WARP + .conf / QR / Paste)
@@ -599,13 +627,22 @@ private fun ModeTabItem(
 private fun ProtectionHeroCard(
     mode: AppProtectionMode,
     connectionState: VpnConnectionState,
+    wgHealthStatus: WireGuardHealthStatus,
     targetLabel: String,
     otherModeHint: String?,
     canStart: Boolean,
-    onToggleVpn: () -> Unit
+    onToggleVpn: () -> Unit,
+    onOptimizeWireGuard: () -> Unit,
+    onRecheckHealth: () -> Unit
 ) {
     val isConnected = connectionState == VpnConnectionState.CONNECTED
     val isConnecting = connectionState == VpnConnectionState.CONNECTING
+    val isWgStalled = isConnected && mode == AppProtectionMode.WIREGUARD_VPN &&
+        wgHealthStatus is WireGuardHealthStatus.Stalled
+    val isWgChecking = isConnected && mode == AppProtectionMode.WIREGUARD_VPN &&
+        (wgHealthStatus is WireGuardHealthStatus.Verifying ||
+            wgHealthStatus is WireGuardHealthStatus.Optimizing)
+
     val activeBrandColor = if (mode == AppProtectionMode.WIREGUARD_VPN) {
         MaterialTheme.colorScheme.secondary
     } else {
@@ -613,11 +650,13 @@ private fun ProtectionHeroCard(
     }
 
     val accentColor by animateColorAsState(
-        targetValue = when (connectionState) {
-            VpnConnectionState.CONNECTED -> activeBrandColor
-            VpnConnectionState.CONNECTING -> AmberConnecting
-            VpnConnectionState.ERROR -> CoralError
-            VpnConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.outline
+        targetValue = when {
+            isWgStalled -> AmberConnecting
+            isWgChecking -> AmberConnecting
+            connectionState == VpnConnectionState.CONNECTED -> activeBrandColor
+            connectionState == VpnConnectionState.CONNECTING -> AmberConnecting
+            connectionState == VpnConnectionState.ERROR -> CoralError
+            else -> MaterialTheme.colorScheme.outline
         },
         animationSpec = tween(400),
         label = "accentColor"
@@ -697,9 +736,9 @@ private fun ProtectionHeroCard(
                             onClick = onToggleVpn
                         )
                 ) {
-                    if (isConnecting) {
+                    if (isConnecting || isWgChecking) {
                         CircularProgressIndicator(
-                            color = AmberConnecting,
+                            color = if (isWgChecking) MaterialTheme.colorScheme.onPrimary else AmberConnecting,
                             strokeWidth = 3.5.dp,
                             modifier = Modifier.size(42.dp)
                         )
@@ -724,15 +763,20 @@ private fun ProtectionHeroCard(
                 shape = RoundedCornerShape(50),
                 color = accentColor.copy(alpha = 0.15f)
             ) {
-                val badgeText = when (connectionState) {
-                    VpnConnectionState.CONNECTED -> if (mode == AppProtectionMode.WIREGUARD_VPN) {
-                        "WIREGUARD VPN AKTİF"
-                    } else {
-                        "DNS KORUMASI AKTİF"
+                val badgeText = when {
+                    connectionState == VpnConnectionState.CONNECTED && mode == AppProtectionMode.WIREGUARD_VPN -> {
+                        when (wgHealthStatus) {
+                            is WireGuardHealthStatus.Healthy -> "VPN AKTİF • ${wgHealthStatus.latencyMs} ms"
+                            is WireGuardHealthStatus.Verifying -> "İNTERNET DOĞRULANIYOR..."
+                            is WireGuardHealthStatus.Optimizing -> "EN İYİ AYAR ARANIYOR..."
+                            is WireGuardHealthStatus.Stalled -> "İNTERNET YOK / ÇOK YAVAŞ"
+                            WireGuardHealthStatus.Idle -> "WIREGUARD BAĞLI"
+                        }
                     }
-                    VpnConnectionState.CONNECTING -> "BAĞLANIYOR..."
-                    VpnConnectionState.ERROR -> "BAĞLANTI HATASI"
-                    VpnConnectionState.DISCONNECTED -> "KORUMA KAPALI"
+                    connectionState == VpnConnectionState.CONNECTED -> "DNS KORUMASI AKTİF"
+                    connectionState == VpnConnectionState.CONNECTING -> "BAĞLANIYOR..."
+                    connectionState == VpnConnectionState.ERROR -> "BAĞLANTI HATASI"
+                    else -> "KORUMA KAPALI"
                 }
                 Text(
                     text = badgeText,
@@ -750,8 +794,20 @@ private fun ProtectionHeroCard(
 
             Text(
                 text = when {
-                    connectionState == VpnConnectionState.CONNECTED && mode == AppProtectionMode.WIREGUARD_VPN ->
-                        "Tüm trafiğiniz $targetLabel tüneliyle şifreleniyor"
+                    connectionState == VpnConnectionState.CONNECTED && mode == AppProtectionMode.WIREGUARD_VPN -> {
+                        when (wgHealthStatus) {
+                            is WireGuardHealthStatus.Healthy ->
+                                "$targetLabel • ${wgHealthStatus.endpoint} (MTU ${wgHealthStatus.mtu})"
+                            is WireGuardHealthStatus.Optimizing ->
+                                wgHealthStatus.progressText
+                            is WireGuardHealthStatus.Verifying ->
+                                wgHealthStatus.attemptLabel.ifBlank { "Tünel üzerinden internet akışı test ediliyor..." }
+                            is WireGuardHealthStatus.Stalled ->
+                                wgHealthStatus.reason
+                            WireGuardHealthStatus.Idle ->
+                                "Tüm trafiğiniz $targetLabel tüneliyle şifreleniyor"
+                        }
+                    }
                     connectionState == VpnConnectionState.CONNECTED ->
                         "DNS sorgularınız $targetLabel ile şifreleniyor"
                     connectionState == VpnConnectionState.CONNECTING ->
@@ -767,6 +823,33 @@ private fun ProtectionHeroCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            if (isWgStalled) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onOptimizeWireGuard,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberConnecting,
+                            contentColor = Color.Black
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Otomatik Onar")
+                    }
+                    OutlinedButton(onClick = onRecheckHealth) {
+                        Text("Tekrar Test Et")
+                    }
+                }
+            }
+
             if (otherModeHint != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
@@ -779,6 +862,147 @@ private fun ProtectionHeroCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WireGuardLowSpeedCard(
+    tuning: WireGuardTuningOptions,
+    isBusy: Boolean,
+    hasProfile: Boolean,
+    onToggleIpv4Only: (Boolean) -> Unit,
+    onSelectMtu: (Int) -> Unit,
+    onSelectPort: (Int) -> Unit,
+    onSelectDns: (WireGuardDnsPreset) -> Unit,
+    onOptimizeClick: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(true) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Düşük Hız & Engel Aşma Ayarları",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Port ${tuning.preferredWarpPort} • MTU ${tuning.mtu} • ${if (tuning.ipv4Only) "IPv4-Only" else "IPv4+IPv6"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Yalnızca IPv4 (Önerilen)", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "Yavaş Wi-Fi ve IPv6 takılmalarını önler",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = tuning.ipv4Only,
+                            onCheckedChange = onToggleIpv4Only
+                        )
+                    }
+
+                    Text("MTU (Paket Boyutu)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        WireGuardTuningOptions.mtuOptions.forEach { (mtuVal, label) ->
+                            FilterChip(
+                                selected = tuning.mtu == mtuVal,
+                                onClick = { onSelectMtu(mtuVal) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Text("WARP Portu (4500/500 genelde kısıtlanmaz)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        WireGuardTuningOptions.warpPortOptions.forEach { port ->
+                            FilterChip(
+                                selected = tuning.preferredWarpPort == port,
+                                onClick = { onSelectPort(port) },
+                                label = { Text(if (port == 4500) "4500 (Önerilen)" else port.toString()) }
+                            )
+                        }
+                    }
+
+                    Text("Tünel İçi DNS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        WireGuardDnsPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = tuning.dnsPreset == preset,
+                                onClick = { onSelectDns(preset) },
+                                label = { Text(preset.label) }
+                            )
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = onOptimizeClick,
+                        enabled = hasProfile && !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("En İyi Ayar Aranıyor...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Otomatik En İyi Port ve MTU Bul")
+                        }
+                    }
                 }
             }
         }

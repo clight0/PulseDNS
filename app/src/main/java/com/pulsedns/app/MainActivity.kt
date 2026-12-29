@@ -85,6 +85,12 @@ class MainActivity : ComponentActivity() {
                     onGenerateFreeWarp = viewModel::generateFreeWarpProfile,
                     onSelectWireGuardProfile = viewModel::selectWireGuardProfile,
                     onDeleteWireGuardProfile = viewModel::deleteWireGuardProfile,
+                    onSetWgIpv4Only = viewModel::setWgIpv4Only,
+                    onSetWgMtu = viewModel::setWgMtu,
+                    onSetWgPreferredPort = viewModel::setWgPreferredPort,
+                    onSetWgDnsPreset = viewModel::setWgDnsPreset,
+                    onOptimizeWireGuard = viewModel::optimizeWireGuardConnection,
+                    onRecheckWireGuardHealth = viewModel::recheckWireGuardHealth,
                     onImportConfFile = ::launchConfFilePicker,
                     onScanQrCode = ::launchQrScanner,
                     onPasteWireGuardConfig = { name, rawConfig ->

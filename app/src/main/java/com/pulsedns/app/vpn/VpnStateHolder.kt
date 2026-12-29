@@ -4,6 +4,7 @@ import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.DnsServer
 import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
+import com.pulsedns.app.model.WireGuardHealthStatus
 import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTrafficStats
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,9 @@ object VpnStateHolder {
     private val _wgStats = MutableStateFlow(WireGuardTrafficStats())
     val wgStats: StateFlow<WireGuardTrafficStats> = _wgStats.asStateFlow()
 
+    private val _wgHealthStatus = MutableStateFlow<WireGuardHealthStatus>(WireGuardHealthStatus.Idle)
+    val wgHealthStatus: StateFlow<WireGuardHealthStatus> = _wgHealthStatus.asStateFlow()
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
@@ -49,6 +53,7 @@ object VpnStateHolder {
         _connectedMode.value = AppProtectionMode.DNS_ONLY
         _activeServer.value = server
         _activeWgProfile.value = null
+        _wgHealthStatus.value = WireGuardHealthStatus.Idle
         _connectionState.value = VpnConnectionState.CONNECTING
     }
 
@@ -61,6 +66,7 @@ object VpnStateHolder {
         _activeWgProfile.value = null
         _stats.value = VpnStats(connectedSinceMs = System.currentTimeMillis())
         _wgStats.value = WireGuardTrafficStats()
+        _wgHealthStatus.value = WireGuardHealthStatus.Idle
         _connectionState.value = VpnConnectionState.CONNECTED
     }
 
@@ -69,6 +75,7 @@ object VpnStateHolder {
         _connectedMode.value = AppProtectionMode.WIREGUARD_VPN
         _activeWgProfile.value = profile
         _activeServer.value = null
+        _wgHealthStatus.value = WireGuardHealthStatus.Verifying()
         _connectionState.value = VpnConnectionState.CONNECTING
     }
 
@@ -80,6 +87,10 @@ object VpnStateHolder {
         _stats.value = VpnStats()
         _wgStats.value = WireGuardTrafficStats(connectedSinceMs = System.currentTimeMillis())
         _connectionState.value = VpnConnectionState.CONNECTED
+    }
+
+    fun setWgHealthStatus(status: WireGuardHealthStatus) {
+        _wgHealthStatus.value = status
     }
 
     fun updateWgTraffic(rxBytes: Long, txBytes: Long) {
@@ -99,12 +110,14 @@ object VpnStateHolder {
         _activeWgProfile.value = null
         _stats.value = VpnStats()
         _wgStats.value = WireGuardTrafficStats()
+        _wgHealthStatus.value = WireGuardHealthStatus.Idle
         _connectionState.value = VpnConnectionState.DISCONNECTED
     }
 
     fun setError(message: String) {
         _lastError.value = message
         _connectedMode.value = null
+        _wgHealthStatus.value = WireGuardHealthStatus.Idle
         _connectionState.value = VpnConnectionState.ERROR
     }
 

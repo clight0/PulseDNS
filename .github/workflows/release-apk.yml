@@ -78,8 +78,8 @@ jobs:
             --title "PulseDNS ${TAG}" \
             --notes "PulseDNS ${TAG} — Kalıcı imzalı (Release) Android APK sürümü.
 
-          ### Öne Çıkanlar
-          - **Aynı Kalıcı İmza:** Tüm sürümler tek bir Release anahtarıyla imzalanır; eski sürümün üzerine verileriniz silinmeden güncellenir.
-          - **İlk Açılışta DNS Bölümü:** Uygulama her açılışta doğrudan **Şifreli DNS (DoH)** sekmesiyle başlar, ikinci sekmede **Tam VPN (WireGuard)** yer alır.
-          - **Tek Dokunuşla Ücretsiz Cloudflare WARP:** Hesap veya dış link gerekmeden cihazınıza özel WireGuard profili anında oluşturulur.
-          - **Duyuru Panosu & Admin Paneli:** \`clight0/acik-artirma\` ile aynı yapıda GitHub destekli duyuru gönderme/silme, girişte otomatik açılan popup ve kontrollü güncelleme bildirimi."
+          ### Öne Çıkanlar (${TAG})
+          - **Düşük Hız & Engel Aşma Modu:** Yavaş/kısıtlı Wi-Fi ve mobil ağlarda takılmayı önlemek için varsayılan **IPv4-Only**, **düşük MTU (1220 / 1180)**, **NAT-T port 4500 / 500 / 1701**, **15 sn Keepalive** ve yedekli DNS (\`1.1.1.1 + 8.8.8.8\`).
+          - **Gerçek İnternet Doğrulama (HTTP 204):** Tünel açıldığında sahte 'Aktif' yerine gerçekten internet akışı ve gecikme (ms) ölçülür.
+          - **Otomatik Onar / En İyi Port & MTU Bul:** Bağlantı yavaşlar veya takılırsa tek dokunuşla alternatif Cloudflare WARP IP ve portlarını deneyip en hızlı çalışan ayarı kaydeder.
+          - **Aynı Kalıcı İmza:** \`v1.2.0\` üzerine verileriniz silinmeden doğrudan kurulur."

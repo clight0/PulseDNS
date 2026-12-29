@@ -25,8 +25,10 @@ import java.util.concurrent.TimeUnit
 object CloudflareWarpProvisioner {
 
     private const val REG_ENDPOINT = "https://api.cloudflareclient.com/v0a2158/reg"
-    private const val DEFAULT_WARP_PORT = 2408
-    private const val DEFAULT_MTU = 1280
+    private const val DEFAULT_WARP_PORT = 4500
+    private const val DEFAULT_MTU = 1220
+    private const val DEFAULT_KEEPALIVE = 15
+    private const val DEFAULT_DNS = "1.1.1.1, 8.8.8.8"
     private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
     private val ISO_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.000'Z'")
         .withZone(ZoneOffset.UTC)
@@ -54,15 +56,18 @@ object CloudflareWarpProvisioner {
         }
         OkHttpClient.Builder()
             .dns(safeDns)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(22, TimeUnit.SECONDS)
             .build()
     }
 
     suspend fun provisionFreeWarpProfile(
         customPort: Int = DEFAULT_WARP_PORT,
+        ipv4Only: Boolean = true,
+        mtu: Int = DEFAULT_MTU,
+        dns: String = DEFAULT_DNS,
         profileName: String = "Cloudflare WARP (Ücretsiz)"
     ): Result<ParsedWireGuardMetadata> = withContext(Dispatchers.IO) {
         try {
@@ -99,7 +104,10 @@ object CloudflareWarpProvisioner {
             val configText = buildWarpConfigFromApiResponse(
                 responseJson = responseJson,
                 privateKeyBase64 = privateKeyBase64,
-                preferredPort = customPort
+                preferredPort = customPort,
+                ipv4Only = ipv4Only,
+                mtu = mtu,
+                dns = dns
             )
             WireGuardConfigHelper.parseAndValidate(
                 rawConfig = configText,
@@ -119,14 +127,17 @@ object CloudflareWarpProvisioner {
     internal fun buildWarpConfigFromApiResponse(
         responseJson: String,
         privateKeyBase64: String,
-        preferredPort: Int = DEFAULT_WARP_PORT
+        preferredPort: Int = DEFAULT_WARP_PORT,
+        ipv4Only: Boolean = true,
+        mtu: Int = DEFAULT_MTU,
+        dns: String = DEFAULT_DNS
     ): String {
         val root = JSONObject(responseJson)
         val config = root.getJSONObject("config")
 
         val addressesObj = config.getJSONObject("interface").getJSONObject("addresses")
         val ipv4 = addressesObj.optString("v4").trim()
-        val ipv6 = addressesObj.optString("v6").trim()
+        val ipv6 = if (ipv4Only && ipv4.isNotEmpty()) "" else addressesObj.optString("v6").trim()
         if (ipv4.isEmpty() && ipv6.isEmpty()) {
             throw IOException("WARP yanıtında tünel IP adresi bulunamadı.")
         }
@@ -154,7 +165,11 @@ object CloudflareWarpProvisioner {
             privateKeyBase64 = privateKeyBase64,
             addressList = addressList,
             peerPublicKey = peerPublicKey,
-            endpoint = endpoint
+            endpoint = endpoint,
+            dns = dns,
+            mtu = mtu,
+            allowedIps = if (ipv4Only && ipv4.isNotEmpty()) "0.0.0.0/0" else "0.0.0.0/0, ::/0",
+            persistentKeepalive = DEFAULT_KEEPALIVE
         )
     }
 
@@ -176,9 +191,10 @@ object CloudflareWarpProvisioner {
         addressList: String,
         peerPublicKey: String,
         endpoint: String,
-        dns: String = "1.1.1.1, 1.0.0.1",
+        dns: String = DEFAULT_DNS,
         mtu: Int = DEFAULT_MTU,
-        persistentKeepalive: Int = 25
+        allowedIps: String = "0.0.0.0/0",
+        persistentKeepalive: Int = DEFAULT_KEEPALIVE
     ): String {
         return buildString {
             appendLine("[Interface]")
@@ -189,7 +205,7 @@ object CloudflareWarpProvisioner {
             appendLine()
             appendLine("[Peer]")
             appendLine("PublicKey = $peerPublicKey")
-            appendLine("AllowedIPs = 0.0.0.0/0, ::/0")
+            appendLine("AllowedIPs = $allowedIps")
             appendLine("Endpoint = $endpoint")
             appendLine("PersistentKeepalive = $persistentKeepalive")
         }.trim()

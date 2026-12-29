@@ -11,16 +11,16 @@ class CloudflareWarpProvisionerTest {
     private val dummyPeerPublicKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
 
     @Test
-    fun buildsValidWireGuardConfigFromWarpMetadata() {
+    fun buildsValidLowBandwidthWarpConfigByDefault() {
         val addressList = CloudflareWarpProvisioner.buildWarpAddressList(
             ipv4 = "172.16.0.2",
-            ipv6 = "2606:4700:110:844d:c693:e8eb:737b:d98"
+            ipv6 = ""
         )
         val configText = CloudflareWarpProvisioner.buildWarpConfig(
             privateKeyBase64 = dummyPrivateKey,
             addressList = addressList,
             peerPublicKey = dummyPeerPublicKey,
-            endpoint = "162.159.192.8:2408"
+            endpoint = "162.159.192.8:4500"
         )
 
         val parsedResult = WireGuardConfigHelper.parseAndValidate(
@@ -30,11 +30,12 @@ class CloudflareWarpProvisionerTest {
         assertTrue(parsedResult.isSuccess)
         val parsed = parsedResult.getOrThrow()
         assertEquals("Cloudflare WARP (Ücretsiz)", parsed.suggestedName)
-        assertEquals("162.159.192.8:2408", parsed.endpoint)
-        assertEquals("172.16.0.2/32, 2606:4700:110:844d:c693:e8eb:737b:d98/128", parsed.address)
-        assertEquals("1.1.1.1, 1.0.0.1", parsed.dns)
-        assertTrue(parsed.normalizedConfig.contains("MTU = 1280"))
-        assertTrue(parsed.normalizedConfig.contains("PersistentKeepalive = 25"))
+        assertEquals("162.159.192.8:4500", parsed.endpoint)
+        assertEquals("172.16.0.2/32", parsed.address)
+        assertEquals("1.1.1.1, 8.8.8.8", parsed.dns)
+        assertTrue(parsed.normalizedConfig.contains("MTU = 1220"))
+        assertTrue(parsed.normalizedConfig.contains("AllowedIPs = 0.0.0.0/0"))
+        assertTrue(parsed.normalizedConfig.contains("PersistentKeepalive = 15"))
     }
 
     @Test
