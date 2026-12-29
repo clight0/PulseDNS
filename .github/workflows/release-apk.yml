@@ -1,0 +1,51 @@
+name: Build & Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and build debug APK
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: cp app/build/outputs/apk/debug/app-debug.apk PulseDNS-debug.apk
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulseDNS-debug-apk
+          path: PulseDNS-debug.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cp app/build/outputs/apk/debug/app-debug.apk "PulseDNS-${TAG}-debug.apk"
+          gh release create "${TAG}" "PulseDNS-${TAG}-debug.apk" \
+            --title "PulseDNS ${TAG}" \
+            --notes "PulseDNS Android DNS-over-HTTPS (DoH) uygulaması ${TAG} sürümü.
+
+          > Not: Ekli APK debug imzalıdır; Android cihazda kurulum için 'Bilinmeyen kaynaklardan uygulama yükleme' izni gerekebilir."
