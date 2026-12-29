@@ -1,4 +1,4 @@
-name: Build & Release APK
+name: Build & Release Signed APK
 
 on:
   push:
@@ -25,17 +25,48 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests and build debug APK
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+      - name: Restore persistent signing keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            KS_PATH="${RUNNER_TEMP}/pulsedns-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_PATH"
+            echo "path=$KS_PATH" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::RELEASE_KEYSTORE_BASE64 secret is missing!"
+            exit 1
+          fi
 
-      - name: Prepare APK artifact
-        run: cp app/build/outputs/apk/debug/app-debug.apk PulseDNS-debug.apk
+      - name: Run unit tests and build consistently signed Release APK
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify APK signature fingerprint
+        run: |
+          keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk | grep -E "Owner:|SHA256:" || true
+
+      - name: Prepare APK artifacts
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            cp app/build/outputs/apk/release/app-release.apk "PulseDNS-${TAG}.apk"
+          else
+            cp app/build/outputs/apk/release/app-release.apk "PulseDNS-latest.apk"
+          fi
+          cp app/build/outputs/apk/release/app-release.apk "PulseDNS-latest.apk"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PulseDNS-debug-apk
-          path: PulseDNS-debug.apk
+          name: PulseDNS-signed-apk
+          path: PulseDNS-latest.apk
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -43,14 +74,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          cp app/build/outputs/apk/debug/app-debug.apk "PulseDNS-${TAG}-debug.apk"
-          gh release create "${TAG}" "PulseDNS-${TAG}-debug.apk" \
+          gh release create "${TAG}" "PulseDNS-${TAG}.apk" "PulseDNS-latest.apk" \
             --title "PulseDNS ${TAG}" \
-            --notes "PulseDNS ${TAG} — Şifreli DNS (DoH) + Tam VPN (WireGuard) Android uygulaması.
+            --notes "PulseDNS ${TAG} — Kalıcı imzalı (Release) Android APK sürümü.
 
           ### Öne Çıkanlar
-          - **Şifreli DNS (DoH):** Intra tarzı yalnızca DNS yönlendirmesi (Cloudflare, Google, Quad9, AdGuard + özel DoH URL)
-          - **Tam VPN (WireGuard):** Resmi \`GoBackend\` WireGuard motoru, \`.conf\` dosya içe aktarma, kamera ile QR tarama, metin yapıştırma ve canlı RX/TX trafik sayaçları
-          - **Ücretsiz Config Rehberi:** Proton VPN Free, Cloudflare WARP veya kendi sunucunuzdan ücretsiz WireGuard profili ekleme desteği
-
-          > Not: Ekli APK debug imzalıdır; Android cihazda kurulum için 'Bilinmeyen kaynaklardan uygulama yükleme' izni gerekebilir."
+          - **Aynı Kalıcı İmza:** Tüm sürümler tek bir Release anahtarıyla imzalanır; eski sürümün üzerine verileriniz silinmeden güncellenir.
+          - **İlk Açılışta DNS Bölümü:** Uygulama her açılışta doğrudan **Şifreli DNS (DoH)** sekmesiyle başlar, ikinci sekmede **Tam VPN (WireGuard)** yer alır.
+          - **Tek Dokunuşla Ücretsiz Cloudflare WARP:** Hesap veya dış link gerekmeden cihazınıza özel WireGuard profili anında oluşturulur.
+          - **Duyuru Panosu & Admin Paneli:** \`clight0/acik-artirma\` ile aynı yapıda GitHub destekli duyuru gönderme/silme, girişte otomatik açılan popup ve kontrollü güncelleme bildirimi."

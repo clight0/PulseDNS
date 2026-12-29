@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -51,6 +53,8 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -88,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pulsedns.app.model.AnnouncementCategory
 import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.DnsServer
 import com.pulsedns.app.model.ServerTestResult
@@ -114,6 +119,7 @@ fun MainScreen(
     onDeleteCustomServer: (String) -> Unit,
     onTestServer: () -> Unit,
     onToggleIpv6: (Boolean) -> Unit,
+    onGenerateFreeWarp: () -> Unit,
     onSelectWireGuardProfile: (WireGuardProfile) -> Unit,
     onDeleteWireGuardProfile: (String) -> Unit,
     onImportConfFile: () -> Unit,
@@ -122,13 +128,23 @@ fun MainScreen(
     onOpenUrl: (String) -> Unit,
     onOpenSystemVpnSettings: () -> Unit,
     onDismissError: () -> Unit,
-    onDismissInfo: () -> Unit
+    onDismissInfo: () -> Unit,
+    onOpenAnnouncements: () -> Unit,
+    onRefreshAnnouncements: () -> Unit,
+    onAdminLogin: (String) -> Unit,
+    onAdminLogout: () -> Unit,
+    onPublishAdminMessage: (title: String, body: String, category: AnnouncementCategory, pinned: Boolean, showPopup: Boolean) -> Unit,
+    onDeleteAdminMessage: (String) -> Unit,
+    onSaveAdminUpdatePolicy: (enabled: Boolean, version: String, mandatory: Boolean, note: String) -> Unit,
+    onDismissPopupAnnouncement: () -> Unit,
+    onDismissUpdateDialog: () -> Unit
 ) {
     var showAddServerDialog by remember { mutableStateOf(false) }
     var showPasteWgDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showAnnouncementsSheet by remember { mutableStateOf(false) }
 
-    val selectedMode = uiState.wgSettings.activeMode
+    val selectedMode = uiState.selectedTab
     val selectedServer = uiState.settings.selectedServer
     val allServers = uiState.settings.allServers
     val selectedWgProfile = uiState.wgSettings.selectedProfile
@@ -187,6 +203,27 @@ fun MainScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            showAnnouncementsSheet = true
+                            onOpenAnnouncements()
+                        }
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.unreadAnnouncementsCount > 0) {
+                                    Badge {
+                                        Text(uiState.unreadAnnouncementsCount.coerceAtMost(99).toString())
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Campaign,
+                                contentDescription = "Duyurular ve Admin Paneli"
+                            )
+                        }
+                    }
                     IconButton(onClick = { showSettingsSheet = true }) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
@@ -335,9 +372,11 @@ fun MainScreen(
                     }
                 }
 
-                // Import action bar (.conf / QR / Paste)
+                // Import action bar (One-tap Free WARP + .conf / QR / Paste)
                 item(key = "wg_import_actions") {
                     WireGuardImportCard(
+                        isProvisioningWarp = uiState.isProvisioningWarp,
+                        onGenerateFreeWarp = onGenerateFreeWarp,
                         onImportFile = onImportConfFile,
                         onScanQr = onScanQrCode,
                         onPasteText = { showPasteWgDialog = true }
@@ -374,11 +413,11 @@ fun MainScreen(
                     }
                 }
 
-                // Free WireGuard config setup guide
+                // Free WireGuard info card (secondary optional note)
                 item(key = "wg_free_guide") {
                     FreeWireGuardGuideCard(
-                        onOpenProtonDownloads = {
-                            onOpenUrl("https://account.protonvpn.com/downloads")
+                        onOpenProtonPage = {
+                            onOpenUrl("https://protonvpn.com/free-vpn")
                         }
                     )
                 }
@@ -421,6 +460,48 @@ fun MainScreen(
                 onOpenSystemVpnSettings()
             },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showAnnouncementsSheet) {
+        AnnouncementsSheet(
+            bundle = uiState.announcementsState.bundle,
+            isAdminAuthenticated = uiState.announcementsState.isAdminAuthenticated,
+            isBusy = uiState.isAdminBusy,
+            latestReleaseVersion = uiState.latestReleaseVersion,
+            adminFeedback = uiState.adminFeedback,
+            updateFeedback = uiState.updateFeedback,
+            onRefresh = onRefreshAnnouncements,
+            onAdminLogin = onAdminLogin,
+            onAdminLogout = onAdminLogout,
+            onPublishMessage = onPublishAdminMessage,
+            onDeleteMessage = onDeleteAdminMessage,
+            onSaveUpdatePolicy = onSaveAdminUpdatePolicy,
+            onDismiss = { showAnnouncementsSheet = false }
+        )
+    }
+
+    val popupMsg = uiState.popupAnnouncement
+    if (popupMsg != null && !showAnnouncementsSheet) {
+        AnnouncementPopupDialog(
+            message = popupMsg,
+            onOpenBoard = {
+                onDismissPopupAnnouncement()
+                showAnnouncementsSheet = true
+                onOpenAnnouncements()
+            },
+            onDismiss = onDismissPopupAnnouncement
+        )
+    }
+
+    val updateInfo = uiState.updateInfo
+    if (updateInfo != null && updateInfo.hasUpdate) {
+        UpdateAvailableDialog(
+            updateInfo = updateInfo,
+            onDownloadClick = {
+                onOpenUrl(updateInfo.apkUrl)
+            },
+            onDismiss = onDismissUpdateDialog
         )
     }
 }
@@ -817,6 +898,8 @@ private fun StatMiniCard(
 
 @Composable
 private fun WireGuardImportCard(
+    isProvisioningWarp: Boolean,
+    onGenerateFreeWarp: () -> Unit,
     onImportFile: () -> Unit,
     onScanQr: () -> Unit,
     onPasteText: () -> Unit
@@ -825,7 +908,7 @@ private fun WireGuardImportCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
     ) {
         Column(
             modifier = Modifier
@@ -834,9 +917,42 @@ private fun WireGuardImportCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "WireGuard Yapılandırması İçe Aktar",
+                text = "Ücretsiz VPN Profili Oluştur veya İçe Aktar",
                 style = MaterialTheme.typography.titleMedium
             )
+            Button(
+                onClick = onGenerateFreeWarp,
+                enabled = !isProvisioningWarp,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isProvisioningWarp) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Ücretsiz WARP Oluşturuluyor...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Tek Dokunuşla Ücretsiz WARP Oluştur")
+                }
+            }
+            Text(
+                text = "Hesap veya link gerekmez: Cihazınıza özel şifreli Cloudflare WARP WireGuard anahtarı doğrudan oluşturulur.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -913,7 +1029,7 @@ private fun EmptyWireGuardProfilesCard() {
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = "Proton VPN Free, Cloudflare WARP veya kendi sunucunuzdan aldığınız .conf dosyasını ya da QR kodunu yukarıdan ekleyin.",
+                text = "Yukarıdaki 'Tek Dokunuşla Ücretsiz WARP Oluştur' düğmesine basarak anında şifreli VPN profili oluşturabilir veya kendi .conf / QR kodunuzu ekleyebilirsiniz.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1033,9 +1149,9 @@ private fun WireGuardProfileCard(
 
 @Composable
 private fun FreeWireGuardGuideCard(
-    onOpenProtonDownloads: () -> Unit
+    onOpenProtonPage: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1067,7 +1183,7 @@ private fun FreeWireGuardGuideCard(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Ücretsiz Güvenli Config Nasıl Alınır?",
+                        text = "Alternatif Ücretsiz VPN Seçenekleri",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
@@ -1080,26 +1196,21 @@ private fun FreeWireGuardGuideCard(
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "1. Proton VPN Free (sınırsız ücretsiz veri): account.protonvpn.com adresinden ücretsiz hesap açıp Downloads -> WireGuard configuration bölümünden Hollanda, ABD veya Japonya için .conf veya QR kodu indirin.",
+                        text = "• En kolay ve hızlı yöntem: Yukarıdaki 'Tek Dokunuşla Ücretsiz WARP Oluştur' düğmesidir. Her cihaz kendi özel anahtarını ürettiği için başkalarıyla çakışmaz.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "2. İndirdiğiniz .conf dosyasını yukarıdaki '.conf' düğmesiyle seçin veya ekrandaki QR kodu 'QR Tara' ile okutun.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "3. Dilerseniz Cloudflare WARP (wgcf) veya kendi VPS/router WireGuard yapılandırmanızı da doğrudan ekleyebilirsiniz.",
+                        text = "• Farklı ülke IP'si isterseniz Proton VPN Free hesabınızdan indirdiğiniz .conf veya QR kodunu da yukarıdan ekleyebilirsiniz.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Button(
-                        onClick = onOpenProtonDownloads,
+                        onClick = onOpenProtonPage,
                         colors = ButtonDefaults.filledTonalButtonColors(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Proton VPN WireGuard Sayfasını Aç")
+                        Text("Proton VPN Free Sayfasını Aç")
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,

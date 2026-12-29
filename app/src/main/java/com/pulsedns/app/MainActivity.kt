@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
                     onDeleteCustomServer = viewModel::deleteCustomServer,
                     onTestServer = viewModel::testSelectedServer,
                     onToggleIpv6 = viewModel::setIpv6Enabled,
+                    onGenerateFreeWarp = viewModel::generateFreeWarpProfile,
                     onSelectWireGuardProfile = viewModel::selectWireGuardProfile,
                     onDeleteWireGuardProfile = viewModel::deleteWireGuardProfile,
                     onImportConfFile = ::launchConfFilePicker,
@@ -92,14 +93,25 @@ class MainActivity : ComponentActivity() {
                     onOpenUrl = ::openExternalUrl,
                     onOpenSystemVpnSettings = ::openSystemVpnSettings,
                     onDismissError = viewModel::clearError,
-                    onDismissInfo = viewModel::clearInfoMessage
+                    onDismissInfo = viewModel::clearInfoMessage,
+                    onOpenAnnouncements = viewModel::markAnnouncementsBoardOpened,
+                    onRefreshAnnouncements = {
+                        viewModel.refreshAnnouncementsAndUpdateCheck(showPopupIfUnseen = false)
+                    },
+                    onAdminLogin = viewModel::adminLogin,
+                    onAdminLogout = viewModel::adminLogout,
+                    onPublishAdminMessage = viewModel::publishAdminMessage,
+                    onDeleteAdminMessage = viewModel::deleteAdminMessage,
+                    onSaveAdminUpdatePolicy = viewModel::saveAdminUpdatePolicy,
+                    onDismissPopupAnnouncement = viewModel::dismissPopupAnnouncement,
+                    onDismissUpdateDialog = viewModel::dismissUpdateDialog
                 )
             }
         }
 
         if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) == true) {
             intent.removeExtra(EXTRA_AUTO_CONNECT)
-            requestNotificationsThenStartVpn(viewModel.uiState.value.wgSettings.activeMode)
+            requestNotificationsThenStartVpn(viewModel.uiState.value.selectedTab)
         }
     }
 
@@ -107,14 +119,14 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_AUTO_CONNECT, false)) {
             intent.removeExtra(EXTRA_AUTO_CONNECT)
-            requestNotificationsThenStartVpn(viewModel.uiState.value.wgSettings.activeMode)
+            requestNotificationsThenStartVpn(viewModel.uiState.value.selectedTab)
         }
     }
 
     private fun handleToggleVpn() {
         val currentState = VpnStateHolder.connectionState.value
         val connectedMode = VpnStateHolder.connectedMode.value
-        val selectedMode = viewModel.uiState.value.wgSettings.activeMode
+        val selectedMode = viewModel.uiState.value.selectedTab
         val app = application as PulseDnsApp
 
         val isSelectedModeRunning = connectedMode == selectedMode &&
@@ -129,7 +141,7 @@ class MainActivity : ComponentActivity() {
             if (selectedMode == AppProtectionMode.WIREGUARD_VPN &&
                 viewModel.uiState.value.wgSettings.selectedProfile == null
             ) {
-                VpnStateHolder.setError("Önce bir WireGuard yapılandırması (.conf veya QR) ekleyin.")
+                VpnStateHolder.setError("Önce 'Tek Dokunuşla Ücretsiz WARP Oluştur' ile profil oluşturun veya .conf/QR ekleyin.")
                 return
             }
             requestNotificationsThenStartVpn(selectedMode)

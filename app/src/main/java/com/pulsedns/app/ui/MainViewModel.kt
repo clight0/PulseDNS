@@ -4,17 +4,23 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pulsedns.app.PulseDnsApp
+import com.pulsedns.app.data.AdminOpResult
+import com.pulsedns.app.data.AnnouncementsLocalState
 import com.pulsedns.app.data.DnsSettings
 import com.pulsedns.app.data.WireGuardSettings
+import com.pulsedns.app.model.AnnouncementCategory
+import com.pulsedns.app.model.AnnouncementMessage
 import com.pulsedns.app.model.AppProtectionMode
+import com.pulsedns.app.model.AppUpdateInfo
 import com.pulsedns.app.model.DnsServer
 import com.pulsedns.app.model.DnsUrlValidator
 import com.pulsedns.app.model.ServerTestResult
 import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
-import com.pulsedns.app.model.WireGuardConfigHelper
 import com.pulsedns.app.model.WireGuardProfile
+import com.pulsedns.app.model.WireGuardConfigHelper
 import com.pulsedns.app.model.WireGuardTrafficStats
+import com.pulsedns.app.net.CloudflareWarpProvisioner
 import com.pulsedns.app.net.DohClient
 import com.pulsedns.app.vpn.DnsVpnService
 import com.pulsedns.app.vpn.VpnStateHolder
@@ -26,6 +32,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class MainUiState(
+    val selectedTab: AppProtectionMode = AppProtectionMode.DNS_ONLY,
     val settings: DnsSettings = DnsSettings(),
     val wgSettings: WireGuardSettings = WireGuardSettings(),
     val connectionState: VpnConnectionState = VpnConnectionState.DISCONNECTED,
@@ -36,7 +43,16 @@ data class MainUiState(
     val wgStats: WireGuardTrafficStats = WireGuardTrafficStats(),
     val lastError: String? = null,
     val testResult: ServerTestResult = ServerTestResult.Idle,
-    val infoMessage: String? = null
+    val infoMessage: String? = null,
+    val isProvisioningWarp: Boolean = false,
+    val announcementsState: AnnouncementsLocalState = AnnouncementsLocalState(),
+    val unreadAnnouncementsCount: Int = 0,
+    val popupAnnouncement: AnnouncementMessage? = null,
+    val updateInfo: AppUpdateInfo? = null,
+    val latestReleaseVersion: String? = null,
+    val isAdminBusy: Boolean = false,
+    val adminFeedback: AdminUiFeedback? = null,
+    val updateFeedback: AdminUiFeedback? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -44,10 +60,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as PulseDnsApp
     private val dnsRepo = app.preferencesRepository
     private val wgRepo = app.wireGuardRepository
+    private val announcementsRepo = app.announcementsRepository
     private val wgManager = app.wireGuardManager
+
+    // Always launch directly onto the DNS tab first, then let user switch to VPN tab.
+    // If WireGuard VPN is already actively running when returning to the app, reflect it.
+    private val selectedTabFlow = MutableStateFlow(
+        if (VpnStateHolder.connectedMode.value == AppProtectionMode.WIREGUARD_VPN &&
+            (VpnStateHolder.connectionState.value == VpnConnectionState.CONNECTED ||
+                VpnStateHolder.connectionState.value == VpnConnectionState.CONNECTING)
+        ) {
+            AppProtectionMode.WIREGUARD_VPN
+        } else {
+            AppProtectionMode.DNS_ONLY
+        }
+    )
 
     private val testResultFlow = MutableStateFlow<ServerTestResult>(ServerTestResult.Idle)
     private val infoMessageFlow = MutableStateFlow<String?>(null)
+    private val provisioningWarpFlow = MutableStateFlow(false)
+    private val popupAnnouncementFlow = MutableStateFlow<AnnouncementMessage?>(null)
+    private val updateInfoFlow = MutableStateFlow<AppUpdateInfo?>(null)
+    private val latestReleaseVersionFlow = MutableStateFlow<String?>(null)
+    private val adminBusyFlow = MutableStateFlow(false)
+    private val adminFeedbackFlow = MutableStateFlow<AdminUiFeedback?>(null)
+    private val updateFeedbackFlow = MutableStateFlow<AdminUiFeedback?>(null)
 
     private val vpnRuntimeFlow = combine(
         VpnStateHolder.connectionState,
@@ -69,14 +106,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private val adminUiFlow = combine(
+        announcementsRepo.localStateFlow,
+        popupAnnouncementFlow,
+        updateInfoFlow,
+        latestReleaseVersionFlow,
+        adminBusyFlow,
+        adminFeedbackFlow,
+        updateFeedbackFlow
+    ) { values ->
+        val localState = values[0] as AnnouncementsLocalState
+        val unread = localState.bundle.messages.count { it.id !in localState.seenIds }
+        AdminUiSnapshot(
+            localState = localState,
+            unreadCount = unread,
+            popup = values[1] as AnnouncementMessage?,
+            updateInfo = values[2] as AppUpdateInfo?,
+            latestRelease = values[3] as String?,
+            busy = values[4] as Boolean,
+            adminFeedback = values[5] as AdminUiFeedback?,
+            updateFeedback = values[6] as AdminUiFeedback?
+        )
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
+        selectedTabFlow,
         dnsRepo.settingsFlow,
         wgRepo.settingsFlow,
         vpnRuntimeFlow,
-        testResultFlow,
-        infoMessageFlow
-    ) { dnsSettings, wgSettings, runtime, testResult, infoMsg ->
+        combine(testResultFlow, infoMessageFlow, provisioningWarpFlow) { test, info, warp ->
+            Triple(test, info, warp)
+        },
+        adminUiFlow
+    ) { values ->
+        val selectedTab = values[0] as AppProtectionMode
+        val dnsSettings = values[1] as DnsSettings
+        val wgSettings = values[2] as WireGuardSettings
+        val runtime = values[3] as VpnRuntimeSnapshot
+        @Suppress("UNCHECKED_CAST")
+        val extras = values[4] as Triple<ServerTestResult, String?, Boolean>
+        val admin = values[5] as AdminUiSnapshot
+
         MainUiState(
+            selectedTab = selectedTab,
             settings = dnsSettings,
             wgSettings = wgSettings,
             connectionState = runtime.connectionState,
@@ -86,8 +158,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             stats = runtime.stats,
             wgStats = runtime.wgStats,
             lastError = runtime.lastError,
-            testResult = testResult,
-            infoMessage = infoMsg
+            testResult = extras.first,
+            infoMessage = extras.second,
+            isProvisioningWarp = extras.third,
+            announcementsState = admin.localState,
+            unreadAnnouncementsCount = admin.unreadCount,
+            popupAnnouncement = admin.popup,
+            updateInfo = admin.updateInfo,
+            latestReleaseVersion = admin.latestRelease,
+            isAdminBusy = admin.busy,
+            adminFeedback = admin.adminFeedback,
+            updateFeedback = admin.updateFeedback
         )
     }.stateIn(
         scope = viewModelScope,
@@ -95,7 +176,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = MainUiState()
     )
 
+    init {
+        refreshAnnouncementsAndUpdateCheck(showPopupIfUnseen = true)
+    }
+
     fun setActiveMode(mode: AppProtectionMode) {
+        selectedTabFlow.value = mode
         viewModelScope.launch {
             wgRepo.setActiveMode(mode)
         }
@@ -166,6 +252,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun generateFreeWarpProfile() {
+        if (provisioningWarpFlow.value) return
+        viewModelScope.launch {
+            provisioningWarpFlow.value = true
+            VpnStateHolder.clearError()
+            try {
+                val count = uiState.value.wgSettings.profiles.count {
+                    it.name.startsWith("Cloudflare WARP", ignoreCase = true)
+                }
+                val label = if (count == 0) {
+                    "Cloudflare WARP (Ücretsiz)"
+                } else {
+                    "Cloudflare WARP #${count + 1}"
+                }
+
+                val result = CloudflareWarpProvisioner.provisionFreeWarpProfile(
+                    profileName = label
+                )
+                if (result.isSuccess) {
+                    val parsed = result.getOrThrow()
+                    val saved = wgRepo.addProfile(
+                        name = label,
+                        normalizedConfig = parsed.normalizedConfig,
+                        endpointPreview = parsed.endpoint,
+                        addressPreview = parsed.address,
+                        dnsPreview = parsed.dns
+                    )
+                    wgRepo.setActiveMode(AppProtectionMode.WIREGUARD_VPN)
+                    selectedTabFlow.value = AppProtectionMode.WIREGUARD_VPN
+                    infoMessageFlow.value = "'${saved.name}' oluşturuldu ve seçildi! Bağlanmak için güç düğmesine dokunun."
+                } else {
+                    VpnStateHolder.setError(
+                        result.exceptionOrNull()?.message
+                            ?: "Ücretsiz WARP profili oluşturulamadı."
+                    )
+                }
+            } finally {
+                provisioningWarpFlow.value = false
+            }
+        }
+    }
+
     fun selectWireGuardProfile(profile: WireGuardProfile) {
         viewModelScope.launch {
             wgRepo.selectProfile(profile.id)
@@ -196,6 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 dnsPreview = parsed.dns
             )
             wgRepo.setActiveMode(AppProtectionMode.WIREGUARD_VPN)
+            selectedTabFlow.value = AppProtectionMode.WIREGUARD_VPN
             infoMessageFlow.value = "'${saved.name}' WireGuard profili eklendi."
             if (isWireGuardRunning()) {
                 wgManager.connect(saved)
@@ -210,6 +339,175 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             wgRepo.deleteProfile(profileId)
             if (wasActive) {
                 wgManager.disconnect()
+            }
+        }
+    }
+
+    fun refreshAnnouncementsAndUpdateCheck(showPopupIfUnseen: Boolean = false) {
+        viewModelScope.launch {
+            adminBusyFlow.value = true
+            try {
+                when (val res = announcementsRepo.fetchPublicAnnouncements()) {
+                    is AdminOpResult.Success -> {
+                        val bundle = res.data
+                        val update = announcementsRepo.checkForControlledUpdate(bundle)
+                        updateInfoFlow.value = if (update.hasUpdate) update else null
+
+                        if (showPopupIfUnseen) {
+                            val seen = uiState.value.announcementsState.seenIds
+                            val popup = bundle.messages
+                                .filter { it.showPopup && it.id !in seen }
+                                .maxByOrNull { it.createdAt }
+                            if (popup != null) {
+                                popupAnnouncementFlow.value = popup
+                            }
+                        }
+                    }
+                    is AdminOpResult.Error -> Unit
+                }
+                latestReleaseVersionFlow.value = announcementsRepo.fetchLatestReleaseVersion()
+            } finally {
+                adminBusyFlow.value = false
+            }
+        }
+    }
+
+    fun markAnnouncementsBoardOpened() {
+        val msgs = uiState.value.announcementsState.bundle.messages
+        viewModelScope.launch {
+            announcementsRepo.markMessagesSeen(msgs)
+        }
+        popupAnnouncementFlow.value = null
+    }
+
+    fun dismissPopupAnnouncement() {
+        val popup = popupAnnouncementFlow.value
+        popupAnnouncementFlow.value = null
+        if (popup != null) {
+            viewModelScope.launch {
+                announcementsRepo.markMessagesSeen(listOf(popup))
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val current = updateInfoFlow.value
+        if (current != null && !current.mandatory) {
+            updateInfoFlow.value = null
+        }
+    }
+
+    fun adminLogin(rawToken: String) {
+        viewModelScope.launch {
+            adminBusyFlow.value = true
+            adminFeedbackFlow.value = null
+            try {
+                when (val res = announcementsRepo.verifyAndSaveAdminToken(rawToken)) {
+                    is AdminOpResult.Success -> {
+                        adminFeedbackFlow.value = AdminUiFeedback("Yönetici girişi başarılı!", isError = false)
+                    }
+                    is AdminOpResult.Error -> {
+                        adminFeedbackFlow.value = AdminUiFeedback(res.message, isError = true)
+                    }
+                }
+            } finally {
+                adminBusyFlow.value = false
+            }
+        }
+    }
+
+    fun adminLogout() {
+        viewModelScope.launch {
+            announcementsRepo.clearAdminToken()
+            adminFeedbackFlow.value = AdminUiFeedback("Çıkış yapıldı.", isError = false)
+            updateFeedbackFlow.value = null
+        }
+    }
+
+    fun publishAdminMessage(
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        pinned: Boolean,
+        showPopup: Boolean
+    ) {
+        viewModelScope.launch {
+            adminBusyFlow.value = true
+            adminFeedbackFlow.value = null
+            try {
+                when (
+                    val res = announcementsRepo.publishAdminMessage(
+                        title = title,
+                        body = body,
+                        category = category,
+                        pinned = pinned,
+                        showPopup = showPopup
+                    )
+                ) {
+                    is AdminOpResult.Success -> {
+                        adminFeedbackFlow.value = AdminUiFeedback("Mesaj tüm kullanıcılara gönderildi!", isError = false)
+                    }
+                    is AdminOpResult.Error -> {
+                        adminFeedbackFlow.value = AdminUiFeedback(res.message, isError = true)
+                    }
+                }
+            } finally {
+                adminBusyFlow.value = false
+            }
+        }
+    }
+
+    fun deleteAdminMessage(messageId: String) {
+        viewModelScope.launch {
+            adminBusyFlow.value = true
+            adminFeedbackFlow.value = null
+            try {
+                when (val res = announcementsRepo.deleteAdminMessage(messageId)) {
+                    is AdminOpResult.Success -> {
+                        adminFeedbackFlow.value = AdminUiFeedback("Duyuru silindi.", isError = false)
+                    }
+                    is AdminOpResult.Error -> {
+                        adminFeedbackFlow.value = AdminUiFeedback(res.message, isError = true)
+                    }
+                }
+            } finally {
+                adminBusyFlow.value = false
+            }
+        }
+    }
+
+    fun saveAdminUpdatePolicy(
+        enabled: Boolean,
+        version: String,
+        mandatory: Boolean,
+        note: String
+    ) {
+        viewModelScope.launch {
+            adminBusyFlow.value = true
+            updateFeedbackFlow.value = null
+            try {
+                when (
+                    val res = announcementsRepo.saveAdminUpdatePolicy(
+                        enabled = enabled,
+                        version = version,
+                        mandatory = mandatory,
+                        note = note
+                    )
+                ) {
+                    is AdminOpResult.Success -> {
+                        val update = announcementsRepo.checkForControlledUpdate(res.data)
+                        updateInfoFlow.value = if (update.hasUpdate) update else null
+                        updateFeedbackFlow.value = AdminUiFeedback(
+                            if (enabled) "Güncelleme bildirimi açıldı (v$version)." else "Güncelleme bildirimi kapatıldı.",
+                            isError = false
+                        )
+                    }
+                    is AdminOpResult.Error -> {
+                        updateFeedbackFlow.value = AdminUiFeedback(res.message, isError = true)
+                    }
+                }
+            } finally {
+                adminBusyFlow.value = false
             }
         }
     }
@@ -244,5 +542,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val stats: VpnStats,
         val wgStats: WireGuardTrafficStats,
         val lastError: String?
+    )
+
+    private data class AdminUiSnapshot(
+        val localState: AnnouncementsLocalState,
+        val unreadCount: Int,
+        val popup: AnnouncementMessage?,
+        val updateInfo: AppUpdateInfo?,
+        val latestRelease: String?,
+        val busy: Boolean,
+        val adminFeedback: AdminUiFeedback?,
+        val updateFeedback: AdminUiFeedback?
     )
 }

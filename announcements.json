@@ -1,0 +1,21 @@
+{
+  "updatedAt": "2026-12-29T09:15:00.000Z",
+  "updatePolicy": {
+    "enabled": false,
+    "version": "1.2.0",
+    "mandatory": false,
+    "note": ""
+  },
+  "messages": [
+    {
+      "id": "welcome-v120",
+      "title": "PulseDNS v1.2.0 Yayında!",
+      "body": "Tek dokunuşla ücretsiz Cloudflare WARP WireGuard profili oluşturma, Duyuru Panosu / Admin Paneli ve tüm APK'lar için kalıcı imza eklendi.",
+      "category": "guncelleme",
+      "pinned": true,
+      "showPopup": false,
+      "author": "Admin",
+      "createdAt": "2026-12-29T09:15:00.000Z"
+    }
+  ]
+}

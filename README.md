@@ -1,41 +1,25 @@
-# PulseDNS — Intra Tarzı Android DoH (DNS-over-HTTPS) & WireGuard VPN Uygulaması
+# PulseDNS — Intra Tarzı Android DoH (DNS-over-HTTPS) & WireGuard VPN
 
-PulseDNS, Android cihazlarda hem **Intra tarzı yalnızca şifreli DNS (DoH)** korumasını hem de resmi **WireGuard tam VPN tünelini** tek bir modern Kotlin + Jetpack Compose uygulamasında birleştirir.
+PulseDNS, Android cihazlarda hem **Intra tarzı şifreli DNS (DoH)** korumasını hem de **WireGuard tam VPN tünelini** (tek dokunuşla ücretsiz Cloudflare WARP profili oluşturma dahil) tek bir modern Kotlin + Jetpack Compose uygulamasında birleştirir.
 
 ## Özellikler
 
-### 1. Şifreli DNS Modu (Intra Mimarisi — DoH)
-- **Yalnızca DNS Yönlendirmesi:** Sanal DNS IP adresi (`10.111.222.2/32` ve isteğe bağlı IPv6 `fd00:1:fd00:1:fd00:1:fd00:2/128`) dışında hiçbir internet trafiği VPN tünelinden geçmez; normal Wi-Fi / mobil veri hızınız korunur.
-- **Hazır DoH Sunucuları:** Cloudflare, Google Public DNS, Quad9, AdGuard DNS, Cloudflare Güvenlik + özel RFC 8484 `https://` sunucuları.
-- **Bootstrap IP Desteği:** DoH sunucularının alan adları İSS DNS'ine bağımlı kalmadan doğrudan IP üzerinden çözümlenebilir.
-- **Canlı Gecikme Testi:** Tek dokunuşla gerçek DNS sorgusu gönderip yanıt süresini (ms) ölçer.
+### 1. Şifreli DNS Modu (Açılışta İlk Sekme — DoH)
+- Uygulama her açıldığında doğrudan **Şifreli DNS** bölümüyle açılır; ikinci sekmede **Tam VPN (WireGuard)** yer alır.
+- Sanal DNS IP adresi (`10.111.222.2/32` ve isteğe bağlı IPv6 `fd00:1:fd00:1:fd00:1:fd00:2/128`) dışında hiçbir internet trafiği VPN tünelinden geçmez.
+- Hazır sunucular: Cloudflare, Google Public DNS, Quad9, AdGuard DNS, Cloudflare Güvenlik + özel RFC 8484 `https://` URL + Bootstrap IP + canlı gecikme testi.
 
-### 2. Tam VPN Modu (WireGuard — `com.wireguard.android:tunnel`)
-- **Resmi `GoBackend` WireGuard Motoru:** Tüm cihaz trafiğini uçtan uca şifreli WireGuard tünelinden yönlendirir.
-- **Kolay Yapılandırma İçe Aktarma:**
-  - `.conf` dosyası seçerek içe aktarma
-  - Kamera ile **QR kod** tarama
-  - Yapılandırma metnini doğrudan yapıştırma
-- **Ücretsiz ve Güvenli Sağlayıcılarla Uyumlu:** Proton VPN Free (sınırsız ücretsiz WireGuard `.conf` / QR), Cloudflare WARP (`wgcf`) veya kendi VPS/router WireGuard sunucularınızla sorunsuz çalışır.
-- **Canlı Trafik Sayaçları:** İndirilen (RX), gönderilen (TX) veri miktarı ve bağlantı süresi.
+### 2. Tam VPN Modu (WireGuard — İkinci Sekme)
+- **Tek Dokunuşla Ücretsiz Cloudflare WARP:** Hesap veya dış link gerekmeden cihazınıza özel X25519 WireGuard anahtarı üretilip doğrudan Cloudflare WARP'a kaydedilir (her cihaz kendi anahtarını kullanır).
+- **Resmi `GoBackend` WireGuard Motoru:** `.conf` dosyası, kamera ile **QR kod** tarama veya metin yapıştırma desteği + canlı İndirilen (RX) / Gönderilen (TX) veri sayaçları.
 
-### 3. Ortak Özellikler
-- **Hızlı Ayarlar Kutucuğu (Quick Settings Tile):** Bildirim panelinden seçili modu (DoH veya WireGuard) tek dokunuşla açıp kapatma.
-- **Her Zaman Açık VPN (Always-On) Uyumluluğu** ve kalıcı durum bildirimi.
+### 3. Duyuru Panosu & Admin Paneli (`announcements.json`)
+- `clight0/acik-artirma` projesindeki yapı ile aynı GitHub destekli duyuru ve yönetim sistemi:
+  - Üst çubuktaki duyuru simgesinde okunmamış sayısı rozeti
+  - **Admin** düğmesiyle GitHub Personal Access Token (`Contents: Read & Write`) girişi (anahtar **yalnızca cihazınızda** saklanır, kaynak kodda yer almaz)
+  - Duyuru gönderme / silme (`Duyuru`, `Güncelleme`, `Etkinlik`, `Önemli`, üstte sabitleme, girişte otomatik popup)
+  - Kontrollü **Güncelleme Bildirimi** (sürüm, zorunlu/isteğe bağlı, güncelleme notu ve doğrudan APK indirme)
 
-## Derleme ve Çalıştırma
-
-### Android Studio ile
-1. Android Studio'da **File -> Open** menüsünden `PulseDNS` klasörünü seçin.
-2. Gradle senkronizasyonunun tamamlanmasını bekleyin (JDK 17+ ve Android SDK 35 gerekir).
-3. Gerçek bir Android cihaz veya emülatör (API 26+) seçip **Run** düğmesine basın.
-
-### Komut Satırından
-```bash
-# Birim testlerini çalıştır
-./gradlew testDebugUnitTest
-
-# Debug APK oluştur
-./gradlew assembleDebug
-```
-Oluşturulan APK `app/build/outputs/apk/debug/app-debug.apk` yolunda yer alır.
+### 4. Kalıcı Release İmzası
+- Tüm sürümler GitHub Actions Secrets üzerinde saklanan tek bir Release keystore (`RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) ile imzalanır.
+- Böylece yeni APK'lar verileriniz silinmeden eski sürümün üzerine doğrudan kurulur.
