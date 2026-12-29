@@ -6,15 +6,13 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import com.pulsedns.app.data.WireGuardRepository
 import com.pulsedns.app.model.AppProtectionMode
+import com.pulsedns.app.model.WireGuardDpiMode
 import com.pulsedns.app.model.WireGuardHealthStatus
 import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTuningHelper
 import com.pulsedns.app.model.WireGuardTuningOptions
 import com.pulsedns.app.net.TunnelHealthChecker
 import com.pulsedns.app.net.TunnelProbeResult
-import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.Config
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,13 +23,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.amnezia.awg.backend.GoBackend
+import org.amnezia.awg.backend.NoopTunnelActionHandler
+import org.amnezia.awg.backend.Tunnel
+import org.amnezia.awg.config.Config
 import java.io.BufferedReader
 import java.io.StringReader
 
 /**
- * Manages userspace WireGuard full-tunnel VPN lifecycle via official [GoBackend]
- * with low-bandwidth optimization (IPv4-only, lower MTU, keepalive 15s),
- * real HTTP 204 in-tunnel health checks, and automatic WARP endpoint/port failover.
+ * Manages userspace AmneziaWG / WireGuard full-tunnel VPN lifecycle via [GoBackend]
+ * with DPI-bypass obfuscation (junk packets Jc/Jmin/Jmax and QUIC mimicry I1),
+ * low-bandwidth tuning (IPv4-only, MTU 1220/1180, keepalive 15s),
+ * real HTTP 204 health checks, and automatic failover.
  */
 class WireGuardManager(
     private val appContext: Context,
@@ -49,8 +52,10 @@ class WireGuardManager(
     private val tunnel = object : Tunnel {
         override fun getName(): String = WG_INTERFACE_NAME
 
+        override fun isIpv4ResolutionPreferred(): Boolean = true
+
         override fun onStateChange(newState: Tunnel.State) {
-            Log.i(TAG, "WireGuard tunnel state changed: $newState")
+            Log.i(TAG, "AmneziaWG tunnel state changed: $newState")
             if (newState == Tunnel.State.DOWN &&
                 VpnStateHolder.connectedMode.value == AppProtectionMode.WIREGUARD_VPN
             ) {
@@ -65,7 +70,7 @@ class WireGuardManager(
 
     private fun getOrCreateBackend(): GoBackend {
         return backend ?: synchronized(this) {
-            backend ?: GoBackend(appContext).also { backend = it }
+            backend ?: GoBackend(appContext, NoopTunnelActionHandler()).also { backend = it }
         }
     }
 
@@ -114,7 +119,8 @@ class WireGuardManager(
                         WireGuardHealthStatus.Healthy(
                             latencyMs = res.latencyMs,
                             endpoint = currentEndpoint,
-                            mtu = tuning.mtu
+                            mtu = tuning.mtu,
+                            dpiMode = tuning.dpiMode
                         )
                     )
                 }
@@ -140,7 +146,6 @@ class WireGuardManager(
         val settings = repository.getCurrentSettings()
         val tuning = settings.tuning
 
-        // Apply low-bandwidth tuning dynamically so even older saved profiles benefit immediately
         val currentHost = WireGuardTuningHelper.extractEndpointHost(profile.endpointPreview)
         val tunedEndpointOverride = if (WireGuardTuningHelper.isWarpProfile(profile) && currentHost.isNotBlank()) {
             "$currentHost:${tuning.preferredWarpPort}"
@@ -166,7 +171,6 @@ class WireGuardManager(
 
         healthJob = scope.launch {
             VpnStateHolder.setWgHealthStatus(WireGuardHealthStatus.Verifying("Bağlantı test ediliyor..."))
-            // Allow handshake and route propagation on slow networks
             delay(1_200L)
 
             when (val probe = TunnelHealthChecker.probe(timeoutSeconds = 6L)) {
@@ -175,19 +179,20 @@ class WireGuardManager(
                         WireGuardHealthStatus.Healthy(
                             latencyMs = probe.latencyMs,
                             endpoint = activeEndpoint,
-                            mtu = tuning.mtu
+                            mtu = tuning.mtu,
+                            dpiMode = tuning.dpiMode
                         )
                     )
-                    Log.i(TAG, "WireGuard tunnel healthy (${probe.latencyMs} ms) via $activeEndpoint MTU ${tuning.mtu}")
+                    Log.i(TAG, "Tunnel healthy (${probe.latencyMs} ms) via $activeEndpoint MTU ${tuning.mtu} DPI=${tuning.dpiMode}")
                 }
                 is TunnelProbeResult.Stalled -> {
-                    Log.w(TAG, "Initial probe stalled via $activeEndpoint MTU ${tuning.mtu}: ${probe.reason}")
-                    if (tuning.autoOptimizeOnStall && WireGuardTuningHelper.isWarpProfile(profile)) {
+                    Log.w(TAG, "Initial probe stalled via $activeEndpoint DPI=${tuning.dpiMode}: ${probe.reason}")
+                    if (tuning.autoOptimizeOnStall) {
                         runAutoOptimization(profile, tuning)
                     } else {
                         VpnStateHolder.setWgHealthStatus(
                             WireGuardHealthStatus.Stalled(
-                                "Tünel açıldı fakat internet yanıt vermiyor. Düşük Hız / Otomatik Onar'ı deneyin."
+                                "Tünel açıldı fakat internet yanıt vermiyor. Otomatik Onar'ı deneyin."
                             )
                         )
                     }
@@ -201,18 +206,21 @@ class WireGuardManager(
         tuning: WireGuardTuningOptions
     ) {
         if (!WireGuardTuningHelper.isWarpProfile(baseProfile)) {
-            // For non-WARP profiles (e.g. Proton VPN / custom VPS), try ultra-low MTU + IPv4-only
-            val mtuCandidates = listOf(1220, 1180)
-            for (mtu in mtuCandidates) {
-                if (VpnStateHolder.connectedMode.value == null && mtu != mtuCandidates.first()) return
+            val attempts = listOf(
+                Pair(WireGuardDpiMode.STRONG_QUIC, 1220),
+                Pair(WireGuardDpiMode.STRONG_QUIC, 1180),
+                Pair(WireGuardDpiMode.STANDARD, 1180)
+            )
+            for ((dpi, mtu) in attempts) {
                 VpnStateHolder.setWgHealthStatus(
-                    WireGuardHealthStatus.Optimizing("Düşük MTU deneniyor ($mtu • IPv4)...")
+                    WireGuardHealthStatus.Optimizing("${dpi.label} • MTU $mtu deneniyor...")
                 )
                 val tunedConfig = WireGuardTuningHelper.applyTuning(
                     rawConfig = baseProfile.configText,
                     options = tuning,
                     overrideMtu = mtu,
-                    overrideIpv4Only = true
+                    overrideIpv4Only = true,
+                    overrideDpiMode = dpi
                 )
                 val candidateProfile = baseProfile.copy(configText = tunedConfig)
                 if (!bringUpTunnel(candidateProfile)) continue
@@ -220,12 +228,14 @@ class WireGuardManager(
                 val probe = TunnelHealthChecker.probe(timeoutSeconds = 5L)
                 if (probe is TunnelProbeResult.Healthy) {
                     repository.setMtu(mtu)
+                    repository.setDpiMode(dpi)
                     repository.setIpv4Only(true)
                     VpnStateHolder.setWgHealthStatus(
                         WireGuardHealthStatus.Healthy(
                             latencyMs = probe.latencyMs,
                             endpoint = candidateProfile.endpointPreview,
-                            mtu = mtu
+                            mtu = mtu,
+                            dpiMode = dpi
                         )
                     )
                     return
@@ -246,7 +256,7 @@ class WireGuardManager(
         for ((index, candidate) in candidates.withIndex()) {
             VpnStateHolder.setWgHealthStatus(
                 WireGuardHealthStatus.Optimizing(
-                    "En iyi ayar aranıyor (${index + 1}/${candidates.size}): ${candidate.label}"
+                    "Kısıtlı ağ aşılıyor (${index + 1}/${candidates.size}): ${candidate.label}"
                 )
             )
             val tunedConfig = WireGuardTuningHelper.applyTuning(
@@ -254,7 +264,8 @@ class WireGuardManager(
                 options = tuning,
                 overrideEndpoint = candidate.endpoint,
                 overrideMtu = candidate.mtu,
-                overrideIpv4Only = candidate.ipv4Only
+                overrideIpv4Only = candidate.ipv4Only,
+                overrideDpiMode = candidate.dpiMode
             )
             val addressPreview = WireGuardTuningHelper.extractConfigField(tunedConfig, "Address")
                 ?: baseProfile.addressPreview
@@ -276,6 +287,7 @@ class WireGuardManager(
                     ?: tuning.preferredWarpPort
                 repository.setPreferredWarpPort(workingPort)
                 repository.setMtu(candidate.mtu)
+                repository.setDpiMode(candidate.dpiMode)
                 repository.setIpv4Only(candidate.ipv4Only)
                 repository.updateProfileConfig(
                     profileId = baseProfile.id,
@@ -288,17 +300,18 @@ class WireGuardManager(
                     WireGuardHealthStatus.Healthy(
                         latencyMs = probe.latencyMs,
                         endpoint = candidate.endpoint,
-                        mtu = candidate.mtu
+                        mtu = candidate.mtu,
+                        dpiMode = candidate.dpiMode
                     )
                 )
-                Log.i(TAG, "Auto-optimize succeeded: ${candidate.endpoint} MTU ${candidate.mtu} (${probe.latencyMs} ms)")
+                Log.i(TAG, "Auto-optimize succeeded: ${candidate.endpoint} MTU ${candidate.mtu} DPI=${candidate.dpiMode}")
                 return
             }
         }
 
         VpnStateHolder.setWgHealthStatus(
             WireGuardHealthStatus.Stalled(
-                "Ağ sağlayıcınız Cloudflare WARP UDP portlarını yavaşlatıyor/engelliyor olabilir. Şifreli DNS modunu veya Proton VPN .conf profilini deneyin."
+                "Bu ağ tüm UDP VPN portlarını engelliyor olabilir. Yedekli Şifreli DNS (DoH) modunu veya farklı bir ağ deneyin."
             )
         )
     }
@@ -334,15 +347,15 @@ class WireGuardManager(
                 VpnStateHolder.setWgConnected(profile)
                 startTrafficPolling(goBackend)
                 requestTileRefresh()
-                Log.i(TAG, "WireGuard tunnel UP: ${profile.name} (${profile.endpointPreview})")
+                Log.i(TAG, "AmneziaWG tunnel UP: ${profile.name} (${profile.endpointPreview})")
                 true
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to start WireGuard tunnel", e)
+                Log.e(TAG, "Failed to start AmneziaWG tunnel", e)
                 statsJob?.cancel()
                 statsJob = null
                 WireGuardForegroundService.stop(appContext)
                 VpnStateHolder.setError(
-                    "WireGuard başlatılamadı: ${e.message ?: "Geçersiz yapılandırma veya izin eksik"}"
+                    "VPN başlatılamadı: ${e.message ?: "Geçersiz yapılandırma veya izin eksik"}"
                 )
                 requestTileRefresh()
                 false
@@ -362,7 +375,7 @@ class WireGuardManager(
                     goBackend.setState(tunnel, Tunnel.State.DOWN, null)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Error stopping WireGuard tunnel", e)
+                Log.w(TAG, "Error stopping AmneziaWG tunnel", e)
             } finally {
                 WireGuardForegroundService.stop(appContext)
                 VpnStateHolder.setDisconnected(expectedMode = AppProtectionMode.WIREGUARD_VPN)

@@ -2,7 +2,7 @@ package com.pulsedns.app.net
 
 import com.pulsedns.app.model.ParsedWireGuardMetadata
 import com.pulsedns.app.model.WireGuardConfigHelper
-import com.wireguard.crypto.KeyPair
+import org.amnezia.awg.crypto.KeyPair
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns

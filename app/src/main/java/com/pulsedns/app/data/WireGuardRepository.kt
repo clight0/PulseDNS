@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.WireGuardDnsPreset
+import com.pulsedns.app.model.WireGuardDpiMode
 import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTuningOptions
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +49,7 @@ class WireGuardRepository(private val context: Context) {
             mtu = (prefs[KEY_WG_MTU] ?: WireGuardTuningOptions.DEFAULT_LOW_SPEED_MTU).coerceIn(1140, 1420),
             preferredWarpPort = prefs[KEY_WG_PREFERRED_PORT] ?: WireGuardTuningOptions.DEFAULT_PREFERRED_PORT,
             dnsPreset = WireGuardDnsPreset.fromId(prefs[KEY_WG_DNS_PRESET]),
+            dpiMode = WireGuardDpiMode.fromId(prefs[KEY_WG_DPI_MODE]),
             keepaliveSeconds = WireGuardTuningOptions.DEFAULT_LOW_SPEED_KEEPALIVE,
             autoOptimizeOnStall = prefs[KEY_WG_AUTO_OPTIMIZE] ?: true
         )
@@ -95,6 +97,12 @@ class WireGuardRepository(private val context: Context) {
     suspend fun setDnsPreset(preset: WireGuardDnsPreset) {
         context.wgDataStore.edit { prefs ->
             prefs[KEY_WG_DNS_PRESET] = preset.id
+        }
+    }
+
+    suspend fun setDpiMode(mode: WireGuardDpiMode) {
+        context.wgDataStore.edit { prefs ->
+            prefs[KEY_WG_DPI_MODE] = mode.id
         }
     }
 
@@ -178,6 +186,7 @@ class WireGuardRepository(private val context: Context) {
         private val KEY_WG_MTU = intPreferencesKey("wg_mtu")
         private val KEY_WG_PREFERRED_PORT = intPreferencesKey("wg_preferred_port")
         private val KEY_WG_DNS_PRESET = stringPreferencesKey("wg_dns_preset")
+        private val KEY_WG_DPI_MODE = stringPreferencesKey("wg_dpi_mode")
         private val KEY_WG_AUTO_OPTIMIZE = booleanPreferencesKey("wg_auto_optimize")
 
         internal fun encodeProfiles(profiles: List<WireGuardProfile>): String {

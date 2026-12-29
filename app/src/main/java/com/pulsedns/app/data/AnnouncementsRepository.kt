@@ -72,6 +72,11 @@ class AnnouncementsRepository(private val context: Context) {
         return context.adminDataStore.data.first()[KEY_ADMIN_TOKEN]?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    suspend fun getSeenIds(): Set<String> {
+        val raw = context.adminDataStore.data.first()[KEY_SEEN_IDS_JSON] ?: "[]"
+        return decodeSeenIds(raw)
+    }
+
     suspend fun clearAdminToken() {
         context.adminDataStore.edit { prefs ->
             prefs.remove(KEY_ADMIN_TOKEN)
@@ -467,7 +472,7 @@ class AnnouncementsRepository(private val context: Context) {
                 put("updatedAt", bundle.updatedAt)
                 put("updatePolicy", policyObj)
                 put("messages", msgsArr)
-            }.toString(2)
+            }.toString(2).replace("\\/", "/")
         }
 
         internal fun decodeBundle(rawJson: String): AnnouncementsBundle {

@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
                     onSetWgMtu = viewModel::setWgMtu,
                     onSetWgPreferredPort = viewModel::setWgPreferredPort,
                     onSetWgDnsPreset = viewModel::setWgDnsPreset,
+                    onSetWgDpiMode = viewModel::setWgDpiMode,
                     onOptimizeWireGuard = viewModel::optimizeWireGuardConnection,
                     onRecheckWireGuardHealth = viewModel::recheckWireGuardHealth,
                     onImportConfFile = ::launchConfFilePicker,
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity() {
                     onDismissInfo = viewModel::clearInfoMessage,
                     onOpenAnnouncements = viewModel::markAnnouncementsBoardOpened,
                     onRefreshAnnouncements = {
-                        viewModel.refreshAnnouncementsAndUpdateCheck(showPopupIfUnseen = false)
+                        viewModel.refreshAnnouncementsAndUpdateCheck(showPopupIfUnseen = true)
                     },
                     onAdminLogin = viewModel::adminLogin,
                     onAdminLogout = viewModel::adminLogout,
@@ -119,6 +120,11 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(EXTRA_AUTO_CONNECT)
             requestNotificationsThenStartVpn(viewModel.uiState.value.selectedTab)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshAnnouncementsAndUpdateCheck(showPopupIfUnseen = true)
     }
 
     override fun onNewIntent(intent: Intent) {

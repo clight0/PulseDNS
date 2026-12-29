@@ -19,6 +19,7 @@ import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
 import com.pulsedns.app.model.WireGuardConfigHelper
 import com.pulsedns.app.model.WireGuardDnsPreset
+import com.pulsedns.app.model.WireGuardDpiMode
 import com.pulsedns.app.model.WireGuardHealthStatus
 import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTrafficStats
@@ -334,6 +335,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setWgDpiMode(mode: WireGuardDpiMode) {
+        viewModelScope.launch {
+            wgRepo.setDpiMode(mode)
+            reloadWgIfRunning()
+        }
+    }
+
     fun optimizeWireGuardConnection() {
         wgManager.optimizeCurrentProfileAsync()
     }
@@ -409,7 +417,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         updateInfoFlow.value = if (update.hasUpdate) update else null
 
                         if (showPopupIfUnseen) {
-                            val seen = uiState.value.announcementsState.seenIds
+                            val seen = announcementsRepo.getSeenIds()
                             val popup = bundle.messages
                                 .filter { it.showPopup && it.id !in seen }
                                 .maxByOrNull { it.createdAt }
@@ -500,7 +508,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 ) {
                     is AdminOpResult.Success -> {
-                        adminFeedbackFlow.value = AdminUiFeedback("Mesaj tüm kullanıcılara gönderildi!", isError = false)
+                        val feedbackText = if (showPopup) {
+                            "Pop-up mesaj tüm kullanıcılara gönderildi! Uygulamayı açınca/yenileyince otomatik görünür."
+                        } else {
+                            "Mesaj duyuru panosuna gönderildi!"
+                        }
+                        adminFeedbackFlow.value = AdminUiFeedback(feedbackText, isError = false)
                     }
                     is AdminOpResult.Error -> {
                         adminFeedbackFlow.value = AdminUiFeedback(res.message, isError = true)

@@ -14,11 +14,29 @@ enum class WireGuardDnsPreset(val id: String, val label: String, val dnsValue: S
     }
 }
 
+/**
+ * Client-side AmneziaWG DPI obfuscation presets.
+ * Only modifies client-originated junk packets / mimicry packets (Jc, Jmin, Jmax, I1),
+ * so they remain 100% compatible with standard WireGuard servers (including Cloudflare WARP).
+ */
+enum class WireGuardDpiMode(val id: String, val label: String, val description: String) {
+    OFF("off", "Kapalı", "Standart WireGuard paketleri"),
+    STANDARD("standard", "DPI Gizleme (Önerilen)", "Rastgele junk paketleri (Jc=4)"),
+    STRONG_QUIC("strong_quic", "Güçlü DPI (Jc=8)", "Yoğun junk paketleri (40–128 B)");
+
+    companion object {
+        fun fromId(raw: String?): WireGuardDpiMode {
+            return entries.firstOrNull { it.id == raw } ?: STANDARD
+        }
+    }
+}
+
 data class WireGuardTuningOptions(
     val ipv4Only: Boolean = true,
     val mtu: Int = DEFAULT_LOW_SPEED_MTU,
     val preferredWarpPort: Int = DEFAULT_PREFERRED_PORT,
     val dnsPreset: WireGuardDnsPreset = WireGuardDnsPreset.CLOUDFLARE_GOOGLE,
+    val dpiMode: WireGuardDpiMode = WireGuardDpiMode.STANDARD,
     val keepaliveSeconds: Int = DEFAULT_LOW_SPEED_KEEPALIVE,
     val autoOptimizeOnStall: Boolean = true
 ) {
@@ -29,6 +47,9 @@ data class WireGuardTuningOptions(
 
         const val DEFAULT_PREFERRED_PORT = 4500
         const val DEFAULT_LOW_SPEED_KEEPALIVE = 15
+
+        // QUIC v1 Initial-like signature packet (client-side only; ignored by non-AWG peers like WARP)
+        const val QUIC_MIMICRY_I1 = "<b 0xc00000000108><r 8><b 0x0000440000><r 16>"
 
         val mtuOptions = listOf(
             MTU_ULTRA_LOW to "1180 (Çok Yavaş)",
@@ -44,7 +65,12 @@ sealed interface WireGuardHealthStatus {
     data object Idle : WireGuardHealthStatus
     data class Verifying(val attemptLabel: String = "") : WireGuardHealthStatus
     data class Optimizing(val progressText: String) : WireGuardHealthStatus
-    data class Healthy(val latencyMs: Long, val endpoint: String, val mtu: Int) : WireGuardHealthStatus
+    data class Healthy(
+        val latencyMs: Long,
+        val endpoint: String,
+        val mtu: Int,
+        val dpiMode: WireGuardDpiMode = WireGuardDpiMode.STANDARD
+    ) : WireGuardHealthStatus
     data class Stalled(val reason: String) : WireGuardHealthStatus
 }
 
@@ -52,13 +78,17 @@ data class WarpTuningCandidate(
     val endpoint: String,
     val mtu: Int,
     val ipv4Only: Boolean,
+    val dpiMode: WireGuardDpiMode,
     val label: String
 )
 
 /**
- * Safe WireGuard config optimizer designed for slow, high-loss, or ISP-throttled networks.
+ * Safe WireGuard / AmneziaWG config optimizer designed for slow, high-loss,
+ * or DPI-restricted networks.
  */
 object WireGuardTuningHelper {
+
+    private val awgClientKeys = setOf("jc", "jmin", "jmax", "i1")
 
     private val warpHosts = listOf(
         "162.159.192.1",
@@ -101,8 +131,8 @@ object WireGuardTuningHelper {
     }
 
     /**
-     * Generates an ordered list of WARP endpoint/port/MTU fallback candidates
-     * prioritizing NAT-T port 4500, IKE 500, alternative IP blocks, and lower MTU values.
+     * Generates an ordered list of AmneziaWG/WARP endpoint, port, MTU, and DPI obfuscation
+     * fallback candidates tailored for restricted/throttled ISP networks.
      */
     fun buildWarpFailoverCandidates(
         currentEndpoint: String,
@@ -110,64 +140,71 @@ object WireGuardTuningHelper {
         startingMtu: Int
     ): List<WarpTuningCandidate> {
         val currentHost = extractEndpointHost(currentEndpoint).ifBlank { "162.159.192.8" }
-        val portOrder = buildList {
-            add(preferredPort)
-            for (p in WireGuardTuningOptions.warpPortOptions) {
-                if (p != preferredPort) add(p)
-            }
-        }
-
-        val candidates = mutableListOf<WarpTuningCandidate>()
-        // 1) Try alternative ports on current host with low MTU
-        for (port in portOrder) {
-            candidates.add(
-                WarpTuningCandidate(
-                    endpoint = "$currentHost:$port",
-                    mtu = startingMtu.coerceIn(1180, 1280),
-                    ipv4Only = true,
-                    label = "Port $port • MTU $startingMtu"
-                )
-            )
-        }
-        // 2) Try different Cloudflare anycast IP blocks with port 4500 and ultra-low MTU 1180
+        val safeMtu = startingMtu.coerceIn(1180, 1280)
         val altHosts = warpHosts.filterNot { it == currentHost }
-        for (host in altHosts.take(4)) {
-            candidates.add(
-                WarpTuningCandidate(
-                    endpoint = "$host:4500",
-                    mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
-                    ipv4Only = true,
-                    label = "$host:4500 • MTU 1180"
-                )
+
+        return listOf(
+            WarpTuningCandidate(
+                endpoint = "$currentHost:$preferredPort",
+                mtu = safeMtu,
+                ipv4Only = true,
+                dpiMode = WireGuardDpiMode.STRONG_QUIC,
+                label = "Güçlü DPI (QUIC) • Port $preferredPort • MTU $safeMtu"
+            ),
+            WarpTuningCandidate(
+                endpoint = "${altHosts.firstOrNull() ?: "162.159.195.1"}:4500",
+                mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
+                ipv4Only = true,
+                dpiMode = WireGuardDpiMode.STRONG_QUIC,
+                label = "QUIC DPI • Port 4500 • MTU 1180"
+            ),
+            WarpTuningCandidate(
+                endpoint = "$currentHost:500",
+                mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
+                ipv4Only = true,
+                dpiMode = WireGuardDpiMode.STRONG_QUIC,
+                label = "QUIC DPI • Port 500 • MTU 1180"
+            ),
+            WarpTuningCandidate(
+                endpoint = "${altHosts.getOrNull(1) ?: "188.114.96.1"}:1701",
+                mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
+                ipv4Only = true,
+                dpiMode = WireGuardDpiMode.STANDARD,
+                label = "DPI Gizleme • 188.114.96.1:1701"
+            ),
+            WarpTuningCandidate(
+                endpoint = "${altHosts.getOrNull(2) ?: "188.114.97.1"}:2408",
+                mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
+                ipv4Only = true,
+                dpiMode = WireGuardDpiMode.STRONG_QUIC,
+                label = "QUIC DPI • 188.114.97.1:2408"
+            ),
+            WarpTuningCandidate(
+                endpoint = "${altHosts.getOrNull(3) ?: "188.114.98.1"}:4500",
+                mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
+                ipv4Only = true,
+                dpiMode = WireGuardDpiMode.OFF,
+                label = "Standart • 188.114.98.1:4500"
             )
-        }
-        // 3) Try port 500 on first two alt hosts with ultra-low MTU 1180
-        for (host in altHosts.take(2)) {
-            candidates.add(
-                WarpTuningCandidate(
-                    endpoint = "$host:500",
-                    mtu = WireGuardTuningOptions.MTU_ULTRA_LOW,
-                    ipv4Only = true,
-                    label = "$host:500 • MTU 1180"
-                )
-            )
-        }
-        return candidates.distinctBy { "${it.endpoint}|${it.mtu}|${it.ipv4Only}" }
+        ).distinctBy { "${it.endpoint}|${it.mtu}|${it.dpiMode}" }
     }
 
     /**
-     * Rewrites a WireGuard wg-quick config with low-bandwidth optimizations (MTU, IPv4-only,
-     * keepalive, resilient DNS, and optional endpoint swap) while preserving all crypto keys.
+     * Rewrites a WireGuard / AmneziaWG config with low-bandwidth optimizations and
+     * optional client-side DPI obfuscation (Jc, Jmin, Jmax, I1) while preserving all crypto keys
+     * and any server-matched AmneziaWG fields (S1-S4, H1-H4).
      */
     fun applyTuning(
         rawConfig: String,
         options: WireGuardTuningOptions,
         overrideEndpoint: String? = null,
         overrideMtu: Int? = null,
-        overrideIpv4Only: Boolean? = null
+        overrideIpv4Only: Boolean? = null,
+        overrideDpiMode: WireGuardDpiMode? = null
     ): String {
         val targetMtu = (overrideMtu ?: options.mtu).coerceIn(1140, 1420)
         val targetIpv4Only = overrideIpv4Only ?: options.ipv4Only
+        val targetDpi = overrideDpiMode ?: options.dpiMode
         val lines = rawConfig.replace("\r\n", "\n").replace("\r", "\n").lines()
 
         val interfaceLines = mutableListOf<String>()
@@ -179,6 +216,7 @@ object WireGuardTuningHelper {
         var sawKeepalive = false
         var sawAllowedIps = false
         var sawEndpoint = false
+        var hasServerSideAwgHeaders = false
 
         for (rawLine in lines) {
             val line = rawLine.trim()
@@ -195,6 +233,9 @@ object WireGuardTuningHelper {
                     val keyLower = key.lowercase(Locale.US)
 
                     if (section == "interface") {
+                        if (keyLower in setOf("s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4")) {
+                            hasServerSideAwgHeaders = true
+                        }
                         when (keyLower) {
                             "address" -> {
                                 val filtered = if (targetIpv4Only) {
@@ -211,6 +252,12 @@ object WireGuardTuningHelper {
                             "mtu" -> {
                                 sawMtu = true
                                 interfaceLines.add("MTU = $targetMtu")
+                            }
+                            in awgClientKeys -> {
+                                // Only strip/rewrite client-side DPI keys if the profile isn't a custom server-matched AWG config
+                                if (hasServerSideAwgHeaders) {
+                                    interfaceLines.add("$key = $value")
+                                }
                             }
                             else -> interfaceLines.add("$key = $value")
                         }
@@ -245,6 +292,24 @@ object WireGuardTuningHelper {
 
         if (!sawDns) interfaceLines.add("DNS = ${options.dnsPreset.dnsValue}")
         if (!sawMtu) interfaceLines.add("MTU = $targetMtu")
+
+        // Inject client-side AmneziaWG DPI obfuscation (never alters server-matched headers)
+        if (!hasServerSideAwgHeaders) {
+            when (targetDpi) {
+                WireGuardDpiMode.OFF -> Unit
+                WireGuardDpiMode.STANDARD -> {
+                    interfaceLines.add("Jc = 4")
+                    interfaceLines.add("Jmin = 40")
+                    interfaceLines.add("Jmax = 70")
+                }
+                WireGuardDpiMode.STRONG_QUIC -> {
+                    interfaceLines.add("Jc = 8")
+                    interfaceLines.add("Jmin = 40")
+                    interfaceLines.add("Jmax = 128")
+                }
+            }
+        }
+
         if (!sawAllowedIps) {
             peerLines.add(if (targetIpv4Only) "AllowedIPs = 0.0.0.0/0" else "AllowedIPs = 0.0.0.0/0, ::/0")
         }

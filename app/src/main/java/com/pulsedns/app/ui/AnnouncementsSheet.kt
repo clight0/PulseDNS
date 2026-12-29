@@ -105,7 +105,7 @@ fun AnnouncementsSheet(
     var msgBody by remember { mutableStateOf("") }
     var msgCategory by remember { mutableStateOf(AnnouncementCategory.DUYURU) }
     var msgPinned by remember { mutableStateOf(false) }
-    var msgPopup by remember { mutableStateOf(false) }
+    var msgPopup by remember { mutableStateOf(true) }
 
     var updEnabled by remember(bundle.updatePolicy.enabled) { mutableStateOf(bundle.updatePolicy.enabled) }
     var updVersion by remember(bundle.updatePolicy.version, latestReleaseVersion) {
@@ -335,7 +335,7 @@ fun AnnouncementsSheet(
                                                 checked = msgPopup,
                                                 onCheckedChange = { msgPopup = it }
                                             )
-                                            Text("Girişte otomatik aç", style = MaterialTheme.typography.labelMedium)
+                                            Text("Pop-up olarak göster", style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
 
@@ -345,7 +345,7 @@ fun AnnouncementsSheet(
                                             msgTitle = ""
                                             msgBody = ""
                                             msgPinned = false
-                                            msgPopup = false
+                                            msgPopup = true
                                         },
                                         enabled = !isBusy && msgTitle.isNotBlank() && msgBody.isNotBlank(),
                                         modifier = Modifier.fillMaxWidth()
@@ -617,25 +617,64 @@ fun AnnouncementPopupDialog(
     onOpenBoard: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val categoryColor = when (message.category) {
+        AnnouncementCategory.ONEMLI -> CoralError
+        AnnouncementCategory.GUNCELLEME -> EmeraldPrimary
+        AnnouncementCategory.ETKINLIK -> AmberConnecting
+        AnnouncementCategory.DUYURU -> SkySecondary
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Campaign,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
+                tint = categoryColor
             )
         },
-        title = { Text(message.title) },
-        text = { Text(message.body) },
+        title = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = categoryColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = message.category.label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = categoryColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+                Text(message.title)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = message.body,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                val dateLabel = formatTurkishDate(message.createdAt)
+                if (dateLabel.isNotEmpty()) {
+                    Text(
+                        text = "Admin • $dateLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
         confirmButton = {
             Button(onClick = onDismiss) {
-                Text("Anladım")
+                Text("Tamam")
             }
         },
         dismissButton = {
             TextButton(onClick = onOpenBoard) {
-                Text("Panoyu Aç")
+                Text("Tüm Duyurular")
             }
         }
     )

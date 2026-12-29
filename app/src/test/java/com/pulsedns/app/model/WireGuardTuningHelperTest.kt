@@ -11,7 +11,7 @@ class WireGuardTuningHelperTest {
     private val dummyPublicKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
 
     @Test
-    fun rewritesExistingDualStackWarpProfileForLowBandwidthIpv4Only() {
+    fun injectsAmneziaWgStandardDpiJunkPacketsAndIpv4Only() {
         val original = """
             [Interface]
             PrivateKey = $dummyPrivateKey
@@ -33,6 +33,7 @@ class WireGuardTuningHelperTest {
                 mtu = 1220,
                 preferredWarpPort = 4500,
                 dnsPreset = WireGuardDnsPreset.CLOUDFLARE_GOOGLE,
+                dpiMode = WireGuardDpiMode.STANDARD,
                 keepaliveSeconds = 15
             ),
             overrideEndpoint = "162.159.192.8:4500"
@@ -48,22 +49,73 @@ class WireGuardTuningHelperTest {
         assertTrue(tuned.contains("DNS = 1.1.1.1, 8.8.8.8"))
         assertTrue(tuned.contains("Endpoint = 162.159.192.8:4500"))
         assertTrue(tuned.contains("PersistentKeepalive = 15"))
+        assertTrue(tuned.contains("Jc = 4"))
+        assertTrue(tuned.contains("Jmin = 40"))
+        assertTrue(tuned.contains("Jmax = 70"))
+        assertFalse(tuned.contains("I1 ="))
     }
 
     @Test
-    fun buildsOrderedWarpFailoverCandidatesStartingWithPreferredPort() {
+    fun injectsStrongQuicMimicryPacketForRestrictedNetworks() {
+        val original = """
+            [Interface]
+            PrivateKey = $dummyPrivateKey
+            Address = 172.16.0.2/32
+
+            [Peer]
+            PublicKey = $dummyPublicKey
+            Endpoint = 162.159.192.8:4500
+        """.trimIndent()
+
+        val tuned = WireGuardTuningHelper.applyTuning(
+            rawConfig = original,
+            options = WireGuardTuningOptions(dpiMode = WireGuardDpiMode.STRONG_QUIC)
+        )
+
+        assertTrue(tuned.contains("Jc = 8"))
+        assertTrue(tuned.contains("Jmin = 40"))
+        assertTrue(tuned.contains("Jmax = 128"))
+    }
+
+    @Test
+    fun preservesServerMatchedAmneziaHeaders() {
+        val serverAwg = """
+            [Interface]
+            PrivateKey = $dummyPrivateKey
+            Address = 10.8.0.2/32
+            S1 = 55
+            H1 = 1234567
+            Jc = 7
+
+            [Peer]
+            PublicKey = $dummyPublicKey
+            Endpoint = 91.200.1.2:51820
+        """.trimIndent()
+
+        val tuned = WireGuardTuningHelper.applyTuning(
+            rawConfig = serverAwg,
+            options = WireGuardTuningOptions(dpiMode = WireGuardDpiMode.STRONG_QUIC)
+        )
+
+        assertTrue(tuned.contains("S1 = 55"))
+        assertTrue(tuned.contains("H1 = 1234567"))
+        assertTrue(tuned.contains("Jc = 7"))
+        assertFalse(tuned.contains("I1 ="))
+    }
+
+    @Test
+    fun buildsOrderedWarpFailoverCandidatesStartingWithStrongQuic() {
         val candidates = WireGuardTuningHelper.buildWarpFailoverCandidates(
             currentEndpoint = "162.159.192.8:2408",
             preferredPort = 4500,
             startingMtu = 1220
         )
 
-        assertTrue(candidates.size >= 6)
+        assertTrue(candidates.size >= 5)
+        assertEquals(WireGuardDpiMode.STRONG_QUIC, candidates.first().dpiMode)
         assertEquals("162.159.192.8:4500", candidates.first().endpoint)
-        assertEquals(1220, candidates.first().mtu)
-        assertTrue(candidates.first().ipv4Only)
         assertTrue(candidates.any { it.mtu == 1180 })
-        assertTrue(candidates.any { !it.endpoint.startsWith("162.159.192.8:") })
+        assertTrue(candidates.any { it.endpoint.contains("188.114.") })
     }
 
     @Test

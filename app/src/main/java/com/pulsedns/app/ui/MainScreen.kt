@@ -101,6 +101,7 @@ import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
 import com.pulsedns.app.model.WireGuardConfigHelper
 import com.pulsedns.app.model.WireGuardDnsPreset
+import com.pulsedns.app.model.WireGuardDpiMode
 import com.pulsedns.app.model.WireGuardHealthStatus
 import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTrafficStats
@@ -130,6 +131,7 @@ fun MainScreen(
     onSetWgMtu: (Int) -> Unit,
     onSetWgPreferredPort: (Int) -> Unit,
     onSetWgDnsPreset: (WireGuardDnsPreset) -> Unit,
+    onSetWgDpiMode: (WireGuardDpiMode) -> Unit,
     onOptimizeWireGuard: () -> Unit,
     onRecheckWireGuardHealth: () -> Unit,
     onImportConfFile: () -> Unit,
@@ -396,6 +398,7 @@ fun MainScreen(
                         onSelectMtu = onSetWgMtu,
                         onSelectPort = onSetWgPreferredPort,
                         onSelectDns = onSetWgDnsPreset,
+                        onSelectDpiMode = onSetWgDpiMode,
                         onOptimizeClick = onOptimizeWireGuard
                     )
                 }
@@ -878,6 +881,7 @@ private fun WireGuardLowSpeedCard(
     onSelectMtu: (Int) -> Unit,
     onSelectPort: (Int) -> Unit,
     onSelectDns: (WireGuardDnsPreset) -> Unit,
+    onSelectDpiMode: (WireGuardDpiMode) -> Unit,
     onOptimizeClick: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(true) }
@@ -903,11 +907,11 @@ private fun WireGuardLowSpeedCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Düşük Hız & Engel Aşma Ayarları",
+                        text = "Kısıtlı Ağ & DPI Aşma Ayarları",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Port ${tuning.preferredWarpPort} • MTU ${tuning.mtu} • ${if (tuning.ipv4Only) "IPv4-Only" else "IPv4+IPv6"}",
+                        text = "${tuning.dpiMode.label} • Port ${tuning.preferredWarpPort} • MTU ${tuning.mtu}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -920,6 +924,24 @@ private fun WireGuardLowSpeedCard(
 
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "AmneziaWG DPI Gizleme (Kısıtlı / Yavaş Ağlar İçin)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        WireGuardDpiMode.entries.forEach { dpi ->
+                            FilterChip(
+                                selected = tuning.dpiMode == dpi,
+                                onClick = { onSelectDpiMode(dpi) },
+                                label = { Text(dpi.label) }
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

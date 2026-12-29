@@ -79,7 +79,7 @@ jobs:
             --notes "PulseDNS ${TAG} — Kalıcı imzalı (Release) Android APK sürümü.
 
           ### Öne Çıkanlar (${TAG})
-          - **Düşük Hız & Engel Aşma Modu:** Yavaş/kısıtlı Wi-Fi ve mobil ağlarda takılmayı önlemek için varsayılan **IPv4-Only**, **düşük MTU (1220 / 1180)**, **NAT-T port 4500 / 500 / 1701**, **15 sn Keepalive** ve yedekli DNS (\`1.1.1.1 + 8.8.8.8\`).
-          - **Gerçek İnternet Doğrulama (HTTP 204):** Tünel açıldığında sahte 'Aktif' yerine gerçekten internet akışı ve gecikme (ms) ölçülür.
-          - **Otomatik Onar / En İyi Port & MTU Bul:** Bağlantı yavaşlar veya takılırsa tek dokunuşla alternatif Cloudflare WARP IP ve portlarını deneyip en hızlı çalışan ayarı kaydeder.
-          - **Aynı Kalıcı İmza:** \`v1.2.0\` üzerine verileriniz silinmeden doğrudan kurulur."
+          - **AmneziaWG DPI Gizleme (Kısıtlı Ağlar İçin):** Standart WireGuard yerine \`amneziawg-android:2.1.5\` motoru eklendi. Varsayılan **DPI Gizleme (Jc=4)** ve **Güçlü DPI (Jc=8)** modlarıyla kısıtlı/yavaş ağlarda takılmayı aşar; tüm mevcut \`.conf\` profilleriyle %100 uyumludur.
+          - **Yedekli Şifreli DNS (DoH Failover):** Seçili DoH sunucusu kısıtlı ağda engellenirse otomatik olarak **Google (8.8.8.8)** / **Quad9 (9.9.9.9)** / **AdGuard** sunucularına geçer.
+          - **Admin Pop-up Mesaj Düzeltmesi:** 'Pop-up olarak göster' artık varsayılan **açık**, uygulama her öne geldiğinde (`onResume`) otomatik kontrol ediliyor ve cold-start okunmamış yarış hatası düzeltildi.
+          - **Aynı Kalıcı İmza:** \`v1.2.0\` / \`v1.3.0\` üzerine verileriniz silinmeden doğrudan kurulur."
