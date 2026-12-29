@@ -11,6 +11,11 @@
 -keep class org.amnezia.awg.config.** { *; }
 -keep class com.getkeepsafe.relinker.** { *; }
 
+# OpenVPN 3 (io.github.tim06:openvpn) JNI bridge & service classes
+-keep class com.tim.openvpn.** { *; }
+-keep class com.tim.basevpn.** { *; }
+-keep class net.openvpn.ovpn3.** { *; }
+
 # ZXing QR Scanner
 -keep class com.journeyapps.barcodescanner.** { *; }
 -keep class com.google.zxing.** { *; }

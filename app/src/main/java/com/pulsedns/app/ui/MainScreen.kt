@@ -45,12 +45,15 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -96,8 +99,11 @@ import androidx.compose.ui.unit.dp
 import com.pulsedns.app.model.AnnouncementCategory
 import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.DnsServer
+import com.pulsedns.app.model.OpenVpnHealthStatus
+import com.pulsedns.app.model.OpenVpnServer
 import com.pulsedns.app.model.ServerTestResult
 import com.pulsedns.app.model.VpnConnectionState
+import com.pulsedns.app.model.VpnEngineMode
 import com.pulsedns.app.model.VpnStats
 import com.pulsedns.app.model.WireGuardConfigHelper
 import com.pulsedns.app.model.WireGuardDnsPreset
@@ -118,6 +124,7 @@ import java.util.Locale
 fun MainScreen(
     uiState: MainUiState,
     onSelectMode: (AppProtectionMode) -> Unit,
+    onSelectVpnEngine: (VpnEngineMode) -> Unit,
     onToggleVpn: () -> Unit,
     onSelectServer: (DnsServer) -> Unit,
     onAddCustomServer: (name: String, url: String, bootstrapIps: String) -> String?,
@@ -134,6 +141,12 @@ fun MainScreen(
     onSetWgDpiMode: (WireGuardDpiMode) -> Unit,
     onOptimizeWireGuard: () -> Unit,
     onRecheckWireGuardHealth: () -> Unit,
+    onRefreshOpenVpnServers: () -> Unit,
+    onSelectOpenVpnServer: (OpenVpnServer) -> Unit,
+    onDeleteOpenVpnProfile: (String) -> Unit,
+    onTryNextOpenVpnServer: () -> Unit,
+    onRecheckOpenVpnHealth: () -> Unit,
+    onImportOvpnFile: () -> Unit,
     onImportConfFile: () -> Unit,
     onScanQrCode: () -> Unit,
     onPasteWireGuardConfig: (name: String, rawConfig: String) -> String?,
@@ -157,12 +170,16 @@ fun MainScreen(
     var showAnnouncementsSheet by remember { mutableStateOf(false) }
 
     val selectedMode = uiState.selectedTab
+    val selectedEngine = uiState.openVpnSettings.engineMode
     val selectedServer = uiState.settings.selectedServer
     val allServers = uiState.settings.allServers
     val selectedWgProfile = uiState.wgSettings.selectedProfile
     val wgProfiles = uiState.wgSettings.profiles
+    val selectedOpenVpnServer = uiState.openVpnSettings.selectedServer
+    val openVpnServers = uiState.openVpnSettings.allServers
 
     val isSelectedModeActive = uiState.connectedMode == selectedMode &&
+        (selectedMode == AppProtectionMode.DNS_ONLY || uiState.activeVpnEngine == selectedEngine) &&
         (uiState.connectionState == VpnConnectionState.CONNECTED ||
             uiState.connectionState == VpnConnectionState.CONNECTING)
 
@@ -175,12 +192,16 @@ fun MainScreen(
     val otherModeRunningBanner = if (
         uiState.connectionState == VpnConnectionState.CONNECTED &&
         uiState.connectedMode != null &&
-        uiState.connectedMode != selectedMode
+        (uiState.connectedMode != selectedMode ||
+            (selectedMode == AppProtectionMode.WIREGUARD_VPN && uiState.activeVpnEngine != selectedEngine))
     ) {
-        if (uiState.connectedMode == AppProtectionMode.WIREGUARD_VPN) {
-            "Arka planda Tam VPN (${uiState.activeWgProfile?.name ?: "WireGuard"}) aktif. Başlatırsanız Şifreli DNS moduna geçilir."
-        } else {
-            "Arka planda Şifreli DNS (${uiState.activeServer?.name ?: "DoH"}) aktif. Başlatırsanız Tam VPN moduna geçilir."
+        when {
+            uiState.connectedMode == AppProtectionMode.DNS_ONLY ->
+                "Arka planda Şifreli DNS (${uiState.activeServer?.name ?: "DoH"}) aktif. Başlatırsanız Tam VPN moduna geçilir."
+            uiState.activeVpnEngine == VpnEngineMode.TCP_443_OPENVPN ->
+                "Arka planda TCP 443 VPN (${uiState.activeOpenVpnServer?.ip ?: "OpenVPN"}) aktif. Başlatırsanız bu moda geçilir."
+            else ->
+                "Arka planda UDP AmneziaWG (${uiState.activeWgProfile?.name ?: "WireGuard"}) aktif. Başlatırsanız bu moda geçilir."
         }
     } else {
         null
@@ -258,7 +279,7 @@ fun MainScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Mode Switcher (DNS-Only DoH vs WireGuard Full VPN)
+            // Mode Switcher (DNS-Only DoH first, then Full VPN)
             item(key = "mode_switcher") {
                 ModeSwitcherPill(
                     selectedMode = selectedMode,
@@ -295,18 +316,34 @@ fun MainScreen(
             item(key = "hero_shield") {
                 ProtectionHeroCard(
                     mode = selectedMode,
+                    vpnEngineMode = selectedEngine,
                     connectionState = displayedConnectionState,
                     wgHealthStatus = uiState.wgHealthStatus,
-                    targetLabel = when (selectedMode) {
-                        AppProtectionMode.DNS_ONLY -> (uiState.activeServer ?: selectedServer).name
-                        AppProtectionMode.WIREGUARD_VPN -> (uiState.activeWgProfile ?: selectedWgProfile)?.name
-                            ?: "Profil seçilmedi"
+                    openVpnHealthStatus = uiState.openVpnHealthStatus,
+                    targetLabel = when {
+                        selectedMode == AppProtectionMode.DNS_ONLY ->
+                            (uiState.activeServer ?: selectedServer).name
+                        selectedEngine == VpnEngineMode.TCP_443_OPENVPN ->
+                            (uiState.activeOpenVpnServer ?: selectedOpenVpnServer)?.let { "${it.countryFlag} ${it.name}" }
+                                ?: "Canlı TCP 443 sunucu otomatik alınır"
+                        else ->
+                            (uiState.activeWgProfile ?: selectedWgProfile)?.name
+                                ?: "Profil seçilmedi"
                     },
                     otherModeHint = otherModeRunningBanner,
-                    canStart = selectedMode == AppProtectionMode.DNS_ONLY || selectedWgProfile != null,
+                    canStart = selectedMode == AppProtectionMode.DNS_ONLY ||
+                        selectedEngine == VpnEngineMode.TCP_443_OPENVPN ||
+                        selectedWgProfile != null,
                     onToggleVpn = onToggleVpn,
                     onOptimizeWireGuard = onOptimizeWireGuard,
-                    onRecheckHealth = onRecheckWireGuardHealth
+                    onRecheckHealth = {
+                        if (selectedEngine == VpnEngineMode.TCP_443_OPENVPN) {
+                            onRecheckOpenVpnHealth()
+                        } else {
+                            onRecheckWireGuardHealth()
+                        }
+                    },
+                    onTryNextOpenVpnServer = onTryNextOpenVpnServer
                 )
             }
 
@@ -378,79 +415,143 @@ fun MainScreen(
                     )
                 }
             } else {
-                // Live WireGuard RX/TX stats row
-                item(key = "wg_stats_row") {
-                    AnimatedVisibility(
-                        visible = displayedConnectionState == VpnConnectionState.CONNECTED
-                    ) {
-                        LiveWireGuardStatsRow(stats = uiState.wgStats)
-                    }
-                }
-
-                // Low-Speed / ISP-Throttling Optimizer Card
-                item(key = "wg_low_speed_card") {
-                    WireGuardLowSpeedCard(
-                        tuning = uiState.wgSettings.tuning,
-                        isBusy = uiState.wgHealthStatus is WireGuardHealthStatus.Optimizing ||
-                            uiState.wgHealthStatus is WireGuardHealthStatus.Verifying,
-                        hasProfile = selectedWgProfile != null,
-                        onToggleIpv4Only = onSetWgIpv4Only,
-                        onSelectMtu = onSetWgMtu,
-                        onSelectPort = onSetWgPreferredPort,
-                        onSelectDns = onSetWgDnsPreset,
-                        onSelectDpiMode = onSetWgDpiMode,
-                        onOptimizeClick = onOptimizeWireGuard
+                // VPN Protocol Engine Switcher (TCP 443 HTTPS-like OpenVPN vs UDP AmneziaWG)
+                item(key = "vpn_engine_switcher") {
+                    VpnEngineSwitcherPill(
+                        selectedEngine = selectedEngine,
+                        activeEngine = if (uiState.connectionState == VpnConnectionState.CONNECTED &&
+                            uiState.connectedMode == AppProtectionMode.WIREGUARD_VPN
+                        ) {
+                            uiState.activeVpnEngine
+                        } else {
+                            null
+                        },
+                        onSelectEngine = onSelectVpnEngine
                     )
                 }
 
-                // Import action bar (One-tap Free WARP + .conf / QR / Paste)
-                item(key = "wg_import_actions") {
-                    WireGuardImportCard(
-                        isProvisioningWarp = uiState.isProvisioningWarp,
-                        onGenerateFreeWarp = onGenerateFreeWarp,
-                        onImportFile = onImportConfFile,
-                        onScanQr = onScanQrCode,
-                        onPasteText = { showPasteWgDialog = true }
-                    )
-                }
-
-                // Profiles header
-                item(key = "wg_profiles_header") {
-                    Column(modifier = Modifier.padding(top = 4.dp)) {
-                        Text(
-                            text = "WireGuard Profilleri",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Tüm internet trafiğiniz seçili tünel üzerinden şifrelenir",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (selectedEngine == VpnEngineMode.TCP_443_OPENVPN) {
+                    item(key = "ovpn_actions_card") {
+                        OpenVpnTcp443ActionsCard(
+                            isFetching = uiState.isFetchingOpenVpnServers,
+                            serverCount = openVpnServers.size,
+                            onRefreshServers = onRefreshOpenVpnServers,
+                            onImportOvpnFile = onImportOvpnFile,
+                            onTryNextServer = onTryNextOpenVpnServer
                         )
                     }
-                }
 
-                if (wgProfiles.isEmpty()) {
-                    item(key = "wg_empty_state") {
-                        EmptyWireGuardProfilesCard()
+                    item(key = "ovpn_servers_header") {
+                        Column(modifier = Modifier.padding(top = 4.dp)) {
+                            Text(
+                                text = "TCP 443 Sunucuları (HTTPS Gibi)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Ücretsiz, hesapsız ve sertifikalı OpenVPN 3 sunucuları",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (openVpnServers.isEmpty()) {
+                        item(key = "ovpn_empty_state") {
+                            EmptyOpenVpnServersCard()
+                        }
+                    } else {
+                        items(items = openVpnServers, key = { it.id }) { server ->
+                            OpenVpnServerCard(
+                                server = server,
+                                isSelected = server.id == selectedOpenVpnServer?.id,
+                                onSelect = { onSelectOpenVpnServer(server) },
+                                onDelete = if (server.isCustom) {
+                                    { onDeleteOpenVpnProfile(server.id) }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    }
+
+                    item(key = "ovpn_protocol_note") {
+                        Tcp443ProtocolNoteCard()
                     }
                 } else {
-                    items(items = wgProfiles, key = { it.id }) { profile ->
-                        WireGuardProfileCard(
-                            profile = profile,
-                            isSelected = profile.id == selectedWgProfile?.id,
-                            onSelect = { onSelectWireGuardProfile(profile) },
-                            onDelete = { onDeleteWireGuardProfile(profile.id) }
+                    // Live WireGuard RX/TX stats row
+                    item(key = "wg_stats_row") {
+                        AnimatedVisibility(
+                            visible = displayedConnectionState == VpnConnectionState.CONNECTED
+                        ) {
+                            LiveWireGuardStatsRow(stats = uiState.wgStats)
+                        }
+                    }
+
+                    // Low-Speed / ISP-Throttling Optimizer Card
+                    item(key = "wg_low_speed_card") {
+                        WireGuardLowSpeedCard(
+                            tuning = uiState.wgSettings.tuning,
+                            isBusy = uiState.wgHealthStatus is WireGuardHealthStatus.Optimizing ||
+                                uiState.wgHealthStatus is WireGuardHealthStatus.Verifying,
+                            hasProfile = selectedWgProfile != null,
+                            onToggleIpv4Only = onSetWgIpv4Only,
+                            onSelectMtu = onSetWgMtu,
+                            onSelectPort = onSetWgPreferredPort,
+                            onSelectDns = onSetWgDnsPreset,
+                            onSelectDpiMode = onSetWgDpiMode,
+                            onOptimizeClick = onOptimizeWireGuard
                         )
                     }
-                }
 
-                // Free WireGuard info card (secondary optional note)
-                item(key = "wg_free_guide") {
-                    FreeWireGuardGuideCard(
-                        onOpenProtonPage = {
-                            onOpenUrl("https://protonvpn.com/free-vpn")
+                    // Import action bar (One-tap Free WARP + .conf / QR / Paste)
+                    item(key = "wg_import_actions") {
+                        WireGuardImportCard(
+                            isProvisioningWarp = uiState.isProvisioningWarp,
+                            onGenerateFreeWarp = onGenerateFreeWarp,
+                            onImportFile = onImportConfFile,
+                            onScanQr = onScanQrCode,
+                            onPasteText = { showPasteWgDialog = true }
+                        )
+                    }
+
+                    // Profiles header
+                    item(key = "wg_profiles_header") {
+                        Column(modifier = Modifier.padding(top = 4.dp)) {
+                            Text(
+                                text = "WireGuard / AmneziaWG Profilleri",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Tüm internet trafiğiniz seçili tünel üzerinden şifrelenir",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    )
+                    }
+
+                    if (wgProfiles.isEmpty()) {
+                        item(key = "wg_empty_state") {
+                            EmptyWireGuardProfilesCard()
+                        }
+                    } else {
+                        items(items = wgProfiles, key = { it.id }) { profile ->
+                            WireGuardProfileCard(
+                                profile = profile,
+                                isSelected = profile.id == selectedWgProfile?.id,
+                                onSelect = { onSelectWireGuardProfile(profile) },
+                                onDelete = { onDeleteWireGuardProfile(profile.id) }
+                            )
+                        }
+                    }
+
+                    // Free WireGuard info card (secondary optional note)
+                    item(key = "wg_free_guide") {
+                        FreeWireGuardGuideCard(
+                            onOpenProtonPage = {
+                                onOpenUrl("https://protonvpn.com/free-vpn")
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -565,13 +666,53 @@ private fun ModeSwitcherPill(
                 modifier = Modifier.weight(1f)
             )
             ModeTabItem(
-                title = "Tam VPN (WG)",
+                title = "Tam VPN",
                 isSelected = selectedMode == AppProtectionMode.WIREGUARD_VPN,
                 isActiveConnection = connectedMode == AppProtectionMode.WIREGUARD_VPN,
                 accent = MaterialTheme.colorScheme.secondary,
                 icon = Icons.Rounded.VpnKey,
                 onClick = { onSelectMode(AppProtectionMode.WIREGUARD_VPN) },
                 modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VpnEngineSwitcherPill(
+    selectedEngine: VpnEngineMode,
+    activeEngine: VpnEngineMode?,
+    onSelectEngine: (VpnEngineMode) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            ModeTabItem(
+                title = "TCP 443 (Önerilen)",
+                isSelected = selectedEngine == VpnEngineMode.TCP_443_OPENVPN,
+                isActiveConnection = activeEngine == VpnEngineMode.TCP_443_OPENVPN,
+                accent = EmeraldPrimary,
+                icon = Icons.Rounded.Lock,
+                onClick = { onSelectEngine(VpnEngineMode.TCP_443_OPENVPN) },
+                modifier = Modifier.weight(1f)
+            )
+            ModeTabItem(
+                title = "UDP • WG",
+                isSelected = selectedEngine == VpnEngineMode.UDP_AMNEZIA_WG,
+                isActiveConnection = activeEngine == VpnEngineMode.UDP_AMNEZIA_WG,
+                accent = SkySecondary,
+                icon = Icons.Rounded.VpnKey,
+                onClick = { onSelectEngine(VpnEngineMode.UDP_AMNEZIA_WG) },
+                modifier = Modifier.weight(0.85f)
             )
         }
     }
@@ -612,7 +753,8 @@ private fun ModeTabItem(
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
             ),
             color = contentColor,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         if (isActiveConnection) {
             Spacer(modifier = Modifier.width(6.dp))
@@ -629,33 +771,42 @@ private fun ModeTabItem(
 @Composable
 private fun ProtectionHeroCard(
     mode: AppProtectionMode,
+    vpnEngineMode: VpnEngineMode,
     connectionState: VpnConnectionState,
     wgHealthStatus: WireGuardHealthStatus,
+    openVpnHealthStatus: OpenVpnHealthStatus,
     targetLabel: String,
     otherModeHint: String?,
     canStart: Boolean,
     onToggleVpn: () -> Unit,
     onOptimizeWireGuard: () -> Unit,
-    onRecheckHealth: () -> Unit
+    onRecheckHealth: () -> Unit,
+    onTryNextOpenVpnServer: () -> Unit
 ) {
     val isConnected = connectionState == VpnConnectionState.CONNECTED
     val isConnecting = connectionState == VpnConnectionState.CONNECTING
-    val isWgStalled = isConnected && mode == AppProtectionMode.WIREGUARD_VPN &&
-        wgHealthStatus is WireGuardHealthStatus.Stalled
-    val isWgChecking = isConnected && mode == AppProtectionMode.WIREGUARD_VPN &&
-        (wgHealthStatus is WireGuardHealthStatus.Verifying ||
-            wgHealthStatus is WireGuardHealthStatus.Optimizing)
+    val isTcp443Mode = mode == AppProtectionMode.WIREGUARD_VPN && vpnEngineMode == VpnEngineMode.TCP_443_OPENVPN
+    val isWgMode = mode == AppProtectionMode.WIREGUARD_VPN && vpnEngineMode == VpnEngineMode.UDP_AMNEZIA_WG
 
-    val activeBrandColor = if (mode == AppProtectionMode.WIREGUARD_VPN) {
-        MaterialTheme.colorScheme.secondary
-    } else {
-        MaterialTheme.colorScheme.primary
+    val isHealthStalled = isConnected && (
+        (isWgMode && wgHealthStatus is WireGuardHealthStatus.Stalled) ||
+            (isTcp443Mode && openVpnHealthStatus is OpenVpnHealthStatus.Stalled)
+        )
+    val isHealthChecking = isConnected && (
+        (isWgMode && (wgHealthStatus is WireGuardHealthStatus.Verifying || wgHealthStatus is WireGuardHealthStatus.Optimizing)) ||
+            (isTcp443Mode && (openVpnHealthStatus is OpenVpnHealthStatus.Verifying || openVpnHealthStatus is OpenVpnHealthStatus.Switching))
+        )
+
+    val activeBrandColor = when {
+        isTcp443Mode -> EmeraldPrimary
+        isWgMode -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
     }
 
     val accentColor by animateColorAsState(
         targetValue = when {
-            isWgStalled -> AmberConnecting
-            isWgChecking -> AmberConnecting
+            isHealthStalled -> AmberConnecting
+            isHealthChecking -> AmberConnecting
             connectionState == VpnConnectionState.CONNECTED -> activeBrandColor
             connectionState == VpnConnectionState.CONNECTING -> AmberConnecting
             connectionState == VpnConnectionState.ERROR -> CoralError
@@ -739,9 +890,9 @@ private fun ProtectionHeroCard(
                             onClick = onToggleVpn
                         )
                 ) {
-                    if (isConnecting || isWgChecking) {
+                    if (isConnecting || isHealthChecking) {
                         CircularProgressIndicator(
-                            color = if (isWgChecking) MaterialTheme.colorScheme.onPrimary else AmberConnecting,
+                            color = if (isHealthChecking) MaterialTheme.colorScheme.onPrimary else AmberConnecting,
                             strokeWidth = 3.5.dp,
                             modifier = Modifier.size(42.dp)
                         )
@@ -767,17 +918,26 @@ private fun ProtectionHeroCard(
                 color = accentColor.copy(alpha = 0.15f)
             ) {
                 val badgeText = when {
-                    connectionState == VpnConnectionState.CONNECTED && mode == AppProtectionMode.WIREGUARD_VPN -> {
+                    isConnected && isTcp443Mode -> {
+                        when (openVpnHealthStatus) {
+                            is OpenVpnHealthStatus.Healthy -> "TCP 443 AKTİF • ${openVpnHealthStatus.latencyMs} ms"
+                            is OpenVpnHealthStatus.Verifying -> "İNTERNET DOĞRULANIYOR..."
+                            is OpenVpnHealthStatus.Switching -> "SUNUCU DEĞİŞTİRİLİYOR..."
+                            is OpenVpnHealthStatus.Stalled -> "İNTERNET YAVAŞ / YANIT YOK"
+                            OpenVpnHealthStatus.Idle -> "TCP 443 BAĞLI"
+                        }
+                    }
+                    isConnected && isWgMode -> {
                         when (wgHealthStatus) {
                             is WireGuardHealthStatus.Healthy -> "VPN AKTİF • ${wgHealthStatus.latencyMs} ms"
                             is WireGuardHealthStatus.Verifying -> "İNTERNET DOĞRULANIYOR..."
                             is WireGuardHealthStatus.Optimizing -> "EN İYİ AYAR ARANIYOR..."
                             is WireGuardHealthStatus.Stalled -> "İNTERNET YOK / ÇOK YAVAŞ"
-                            WireGuardHealthStatus.Idle -> "WIREGUARD BAĞLI"
+                            WireGuardHealthStatus.Idle -> "AMNEZIAWG BAĞLI"
                         }
                     }
-                    connectionState == VpnConnectionState.CONNECTED -> "DNS KORUMASI AKTİF"
-                    connectionState == VpnConnectionState.CONNECTING -> "BAĞLANIYOR..."
+                    isConnected -> "DNS KORUMASI AKTİF"
+                    isConnecting -> "BAĞLANIYOR..."
                     connectionState == VpnConnectionState.ERROR -> "BAĞLANTI HATASI"
                     else -> "KORUMA KAPALI"
                 }
@@ -797,7 +957,21 @@ private fun ProtectionHeroCard(
 
             Text(
                 text = when {
-                    connectionState == VpnConnectionState.CONNECTED && mode == AppProtectionMode.WIREGUARD_VPN -> {
+                    isConnected && isTcp443Mode -> {
+                        when (openVpnHealthStatus) {
+                            is OpenVpnHealthStatus.Healthy ->
+                                "$targetLabel • ${openVpnHealthStatus.endpoint} (HTTPS Port 443)"
+                            is OpenVpnHealthStatus.Switching ->
+                                openVpnHealthStatus.message
+                            is OpenVpnHealthStatus.Verifying ->
+                                openVpnHealthStatus.message
+                            is OpenVpnHealthStatus.Stalled ->
+                                openVpnHealthStatus.reason
+                            OpenVpnHealthStatus.Idle ->
+                                "Trafiğiniz HTTPS görünümlü TCP 443 tüneliyle şifreleniyor"
+                        }
+                    }
+                    isConnected && isWgMode -> {
                         when (wgHealthStatus) {
                             is WireGuardHealthStatus.Healthy ->
                                 "$targetLabel • ${wgHealthStatus.endpoint} (MTU ${wgHealthStatus.mtu})"
@@ -811,13 +985,15 @@ private fun ProtectionHeroCard(
                                 "Tüm trafiğiniz $targetLabel tüneliyle şifreleniyor"
                         }
                     }
-                    connectionState == VpnConnectionState.CONNECTED ->
+                    isConnected ->
                         "DNS sorgularınız $targetLabel ile şifreleniyor"
-                    connectionState == VpnConnectionState.CONNECTING ->
+                    isConnecting ->
                         "$targetLabel tüneli hazırlanıyor..."
                     connectionState == VpnConnectionState.ERROR ->
                         "Tekrar bağlanmak için düğmeye dokunun"
-                    mode == AppProtectionMode.WIREGUARD_VPN && !canStart ->
+                    isTcp443Mode ->
+                        "Başlatmak için güç düğmesine dokunun (otomatik TCP 443 sunucu)"
+                    isWgMode && !canStart ->
                         "Başlatmak için aşağıdan bir WireGuard profili ekleyin"
                     else ->
                         "Başlatmak için güç düğmesine dokunun"
@@ -826,7 +1002,7 @@ private fun ProtectionHeroCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (isWgStalled) {
+            if (isHealthStalled && isWgMode) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -846,6 +1022,33 @@ private fun ProtectionHeroCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Otomatik Onar")
+                    }
+                    OutlinedButton(onClick = onRecheckHealth) {
+                        Text("Tekrar Test Et")
+                    }
+                }
+            }
+
+            if (isHealthStalled && isTcp443Mode) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onTryNextOpenVpnServer,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberConnecting,
+                            contentColor = Color.Black
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sonraki Sunucu")
                     }
                     OutlinedButton(onClick = onRecheckHealth) {
                         Text("Tekrar Test Et")
@@ -1971,12 +2174,251 @@ private fun SettingsBottomSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
             Text(
-                text = "Şifreli DNS modu yalnızca DNS trafiğini HTTPS (DoH) üzerinden geçirir. Tam VPN (WireGuard) modu ise tüm cihaz trafiğinizi uçtan uca şifreli WireGuard tünelinden yönlendirir.",
+                text = "Şifreli DNS modu yalnızca DNS trafiğini HTTPS (DoH) üzerinden geçirir. Tam VPN modunda ise kısıtlı ağlardan geçebilen OpenVPN TCP 443 (HTTPS benzeri) veya AmneziaWG (UDP) kullanabilirsiniz.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun OpenVpnTcp443ActionsCard(
+    isFetching: Boolean,
+    serverCount: Int,
+    onRefreshServers: () -> Unit,
+    onImportOvpnFile: () -> Unit,
+    onTryNextServer: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = EmeraldPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "OpenVPN over TCP 443",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Standart tarayıcı/HTTPS trafiği gibi geçer • Hesap gerekmez",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = EmeraldPrimary
+                    )
+                }
+            }
+
+            Button(
+                onClick = onRefreshServers,
+                enabled = !isFetching,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EmeraldPrimary,
+                    contentColor = Color.Black
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isFetching) {
+                    CircularProgressIndicator(
+                        color = Color.Black,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Canlı TCP 443 Sunucuları Alınıyor...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (serverCount > 0) {
+                            "Canlı TCP 443 Listesini Yenile ($serverCount)"
+                        } else {
+                            "Ücretsiz Canlı TCP 443 Sunucuları Getir"
+                        }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onImportOvpnFile,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(".ovpn İçe Aktar", maxLines = 1)
+                }
+                if (serverCount > 1) {
+                    FilledTonalButton(
+                        onClick = onTryNextServer,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sonraki", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenVpnServerCard(
+    server: OpenVpnServer,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    val borderColor = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                EmeraldPrimary.copy(alpha = 0.09f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = server.countryFlag,
+                style = MaterialTheme.typography.headlineSmall
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = server.name,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (server.isCustom) {
+                        server.endpointPreview
+                    } else {
+                        "${server.ip}:${server.port} • ${server.pingMs} ms • ${server.formattedSpeed}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (onDelete != null) {
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Profili sil",
+                        tint = CoralError
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyOpenVpnServersCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Henüz sunucu listesi yüklenmedi",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                text = "Yukarıdaki güç düğmesine dokunduğunuzda uygulama otomatik olarak ücretsiz canlı TCP 443 sunucularını çekip en uygun olanına bağlanır. İsterseniz kendi .ovpn dosyanızı da ekleyebilirsiniz.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun Tcp443ProtocolNoteCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = null,
+                tint = SkySecondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Neden TCP 443? Birçok kısıtlı ağ UDP portlarını engeller veya yavaşlatır. TCP 443 ise standart HTTPS web trafiği portu olduğu için açık kalır. Shadowsocks / VLESS / Trojan protokolleri +63 MB harici çekirdek ve kişisel sunucu linki gerektirdiği için uygulama boyutunu küçük tutmak adına bu sürümde hafif ve hesapsız OpenVPN TCP 443 kullanıldı.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

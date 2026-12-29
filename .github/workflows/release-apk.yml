@@ -79,7 +79,8 @@ jobs:
             --notes "PulseDNS ${TAG} — Kalıcı imzalı (Release) Android APK sürümü.
 
           ### Öne Çıkanlar (${TAG})
-          - **AmneziaWG DPI Gizleme (Kısıtlı Ağlar İçin):** Standart WireGuard yerine \`amneziawg-android:2.1.5\` motoru eklendi. Varsayılan **DPI Gizleme (Jc=4)** ve **Güçlü DPI (Jc=8)** modlarıyla kısıtlı/yavaş ağlarda takılmayı aşar; tüm mevcut \`.conf\` profilleriyle %100 uyumludur.
-          - **Yedekli Şifreli DNS (DoH Failover):** Seçili DoH sunucusu kısıtlı ağda engellenirse otomatik olarak **Google (8.8.8.8)** / **Quad9 (9.9.9.9)** / **AdGuard** sunucularına geçer.
-          - **Admin Pop-up Mesaj Düzeltmesi:** 'Pop-up olarak göster' artık varsayılan **açık**, uygulama her öne geldiğinde (`onResume`) otomatik kontrol ediliyor ve cold-start okunmamış yarış hatası düzeltildi.
-          - **Aynı Kalıcı İmza:** \`v1.2.0\` / \`v1.3.0\` üzerine verileriniz silinmeden doğrudan kurulur."
+          - **OpenVPN over TCP 443 (Standart HTTPS Gibi):** Kısıtlı/DPI filtreli ve UDP engelleyen ağlardan geçebilmek için \`io.github.tim06:openvpn:1.1.3\` (\`libovpn3.so\`) motoru eklendi. Canlı ücretsiz **VPNGate TCP 443** sunucularını otomatik getirir (hesap gerekmez, sertifikalı) ve \`.ovpn\` dosyası içe aktarmayı destekler.
+          - **Tam VPN İçinde Çift Motor:** Varsayılan **TCP 443 (Önerilen)** ile birlikte **UDP (AmneziaWG)** + Cloudflare WARP seçeneği korunur; uygulama her zaman **Şifreli DNS** sekmesiyle açılır.
+          - **Gerçek HTTP 204 Testi & Sunucu Geçişi:** TCP 443 tüneli açıldığında gerçek bağlantı hızı ölçülür; yavaş/kesik sunucuda tek dokunuşla **Sonraki Sunucu** denenebilir.
+          - **Yedekli Şifreli DNS (DoH Failover) & Admin Pop-up:** Önceki sürümdeki otomatik DoH failover ve admin pop-up mesaj düzeltmeleri dahildir.
+          - **Aynı Kalıcı İmza:** \`v1.2.0\` / \`v1.3.0\` / \`v1.4.0\` üzerine verileriniz silinmeden doğrudan kurulur."

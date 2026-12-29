@@ -37,8 +37,8 @@ android {
         applicationId = "com.pulsedns.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -131,6 +131,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.amneziawg.android)
+    implementation(libs.tim06.openvpn)
     implementation(libs.zxing.android.embedded)
 
     testImplementation(libs.junit)

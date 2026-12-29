@@ -9,9 +9,10 @@ PulseDNS, Android cihazlarda hem **Intra tarzı şifreli DNS (DoH)** korumasın�
 - Sanal DNS IP adresi (`10.111.222.2/32` ve isteğe bağlı IPv6 `fd00:1:fd00:1:fd00:1:fd00:2/128`) dışında hiçbir internet trafiği VPN tünelinden geçmez.
 - Hazır sunucular: Cloudflare, Google Public DNS, Quad9, AdGuard DNS, Cloudflare Güvenlik + özel RFC 8484 `https://` URL + Bootstrap IP + canlı gecikme testi.
 
-### 2. Tam VPN Modu (WireGuard — İkinci Sekme)
-- **Tek Dokunuşla Ücretsiz Cloudflare WARP:** Hesap veya dış link gerekmeden cihazınıza özel X25519 WireGuard anahtarı üretilip doğrudan Cloudflare WARP'a kaydedilir (her cihaz kendi anahtarını kullanır).
-- **Resmi `GoBackend` WireGuard Motoru:** `.conf` dosyası, kamera ile **QR kod** tarama veya metin yapıştırma desteği + canlı İndirilen (RX) / Gönderilen (TX) veri sayaçları.
+### 2. Tam VPN Modu (İkinci Sekme — Çift Motor)
+- **OpenVPN over TCP 443 (Varsayılan / Önerilen):** Standart HTTPS (TCP 443) trafiği gibi görünerek UDP engelleyen kısıtlı ağlardan geçer. Canlı ücretsiz, hesapsız **VPNGate TCP 443** sunucularını otomatik getirir ve kendi `.ovpn` dosyalarınızı içe aktarmayı destekler.
+- **UDP (AmneziaWG / Cloudflare WARP):** Hesap veya dış link gerekmeden cihazınıza özel X25519 anahtarı üretilip Cloudflare WARP'a kaydedilir; düşük hız ve DPI gizleme (`Jc`/`Jmin`/`Jmax`) ayarlarıyla çalışır.
+- `.conf` dosyası, kamera ile **QR kod** tarama veya metin yapıştırma desteği + gerçek HTTP 204 bağlantı testi.
 
 ### 3. Duyuru Panosu & Admin Paneli (`announcements.json`)
 - `clight0/acik-artirma` projesindeki yapı ile aynı GitHub destekli duyuru ve yönetim sistemi:

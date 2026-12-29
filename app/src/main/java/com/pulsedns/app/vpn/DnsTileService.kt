@@ -10,6 +10,7 @@ import com.pulsedns.app.MainActivity
 import com.pulsedns.app.PulseDnsApp
 import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.VpnConnectionState
+import com.pulsedns.app.model.VpnEngineMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,7 +18,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Quick Settings Tile allowing one-tap toggle of PulseDNS (either DoH or WireGuard mode)
+ * Quick Settings Tile allowing one-tap toggle of PulseDNS (DoH, OpenVPN TCP 443, or AmneziaWG)
  * directly from the Android notification shade.
  */
 class DnsTileService : TileService() {
@@ -36,7 +37,13 @@ class DnsTileService : TileService() {
 
         if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
             when (VpnStateHolder.connectedMode.value) {
-                AppProtectionMode.WIREGUARD_VPN -> app.wireGuardManager.disconnectAsync()
+                AppProtectionMode.WIREGUARD_VPN -> {
+                    if (VpnStateHolder.activeVpnEngine.value == VpnEngineMode.TCP_443_OPENVPN) {
+                        app.openVpnManager.disconnectAsync()
+                    } else {
+                        app.wireGuardManager.disconnectAsync()
+                    }
+                }
                 else -> DnsVpnService.stop(this)
             }
             updateTileState()
@@ -52,11 +59,16 @@ class DnsTileService : TileService() {
         tileScope.launch {
             val wgSettings = app.wireGuardRepository.getCurrentSettings()
             if (wgSettings.activeMode == AppProtectionMode.WIREGUARD_VPN) {
-                val profile = wgSettings.selectedProfile
-                if (profile != null) {
-                    app.wireGuardManager.connect(profile)
+                val ovpnSettings = app.openVpnRepository.getCurrentSettings()
+                if (ovpnSettings.engineMode == VpnEngineMode.TCP_443_OPENVPN) {
+                    app.openVpnManager.connectSelectedAsync()
                 } else {
-                    launchAppForConsent()
+                    val profile = wgSettings.selectedProfile
+                    if (profile != null) {
+                        app.wireGuardManager.connect(profile)
+                    } else {
+                        launchAppForConsent()
+                    }
                 }
             } else {
                 DnsVpnService.start(this@DnsTileService)
@@ -89,7 +101,14 @@ class DnsTileService : TileService() {
         val state = VpnStateHolder.connectionState.value
         val mode = VpnStateHolder.connectedMode.value
         val activeLabel = when (mode) {
-            AppProtectionMode.WIREGUARD_VPN -> VpnStateHolder.activeWgProfile.value?.name ?: "WireGuard"
+            AppProtectionMode.WIREGUARD_VPN -> {
+                if (VpnStateHolder.activeVpnEngine.value == VpnEngineMode.TCP_443_OPENVPN) {
+                    VpnStateHolder.activeOpenVpnServer.value?.let { "TCP 443 • ${it.countryShort}" }
+                        ?: "TCP 443"
+                } else {
+                    VpnStateHolder.activeWgProfile.value?.name ?: "AmneziaWG"
+                }
+            }
             else -> VpnStateHolder.activeServer.value?.name ?: "DoH Aktif"
         }
 

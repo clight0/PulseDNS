@@ -67,7 +67,11 @@ class DnsVpnService : VpnService() {
                 serviceScope.launch {
                     val app = application as PulseDnsApp
                     if (VpnStateHolder.connectedMode.value == AppProtectionMode.WIREGUARD_VPN) {
-                        app.wireGuardManager.disconnect()
+                        if (VpnStateHolder.activeVpnEngine.value == com.pulsedns.app.model.VpnEngineMode.TCP_443_OPENVPN) {
+                            app.openVpnManager.disconnect()
+                        } else {
+                            app.wireGuardManager.disconnect()
+                        }
                     }
                     val settings = app.preferencesRepository.getCurrentSettings()
                     startOrRestartTunnel(settings)

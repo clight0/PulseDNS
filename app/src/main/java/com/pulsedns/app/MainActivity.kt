@@ -21,6 +21,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.VpnConnectionState
+import com.pulsedns.app.model.VpnEngineMode
 import com.pulsedns.app.ui.MainScreen
 import com.pulsedns.app.ui.MainViewModel
 import com.pulsedns.app.ui.theme.PulseDnsTheme
@@ -56,6 +57,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val ovpnFilePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            importOvpnFromUri(uri)
+        }
+    }
+
     private val qrScannerLauncher = registerForActivityResult(ScanContract()) { result ->
         val contents = result.contents
         if (!contents.isNullOrBlank()) {
@@ -76,6 +85,7 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     uiState = uiState,
                     onSelectMode = viewModel::setActiveMode,
+                    onSelectVpnEngine = viewModel::setVpnEngineMode,
                     onToggleVpn = ::handleToggleVpn,
                     onSelectServer = viewModel::selectServer,
                     onAddCustomServer = viewModel::addCustomServer,
@@ -92,6 +102,12 @@ class MainActivity : ComponentActivity() {
                     onSetWgDpiMode = viewModel::setWgDpiMode,
                     onOptimizeWireGuard = viewModel::optimizeWireGuardConnection,
                     onRecheckWireGuardHealth = viewModel::recheckWireGuardHealth,
+                    onRefreshOpenVpnServers = viewModel::refreshOpenVpnServers,
+                    onSelectOpenVpnServer = viewModel::selectOpenVpnServer,
+                    onDeleteOpenVpnProfile = viewModel::deleteOpenVpnProfile,
+                    onTryNextOpenVpnServer = viewModel::tryNextOpenVpnServer,
+                    onRecheckOpenVpnHealth = viewModel::recheckOpenVpnHealth,
+                    onImportOvpnFile = ::launchOvpnFilePicker,
                     onImportConfFile = ::launchConfFilePicker,
                     onScanQrCode = ::launchQrScanner,
                     onPasteWireGuardConfig = { name, rawConfig ->
@@ -138,19 +154,29 @@ class MainActivity : ComponentActivity() {
     private fun handleToggleVpn() {
         val currentState = VpnStateHolder.connectionState.value
         val connectedMode = VpnStateHolder.connectedMode.value
+        val activeEngine = VpnStateHolder.activeVpnEngine.value
         val selectedMode = viewModel.uiState.value.selectedTab
+        val selectedEngine = viewModel.uiState.value.openVpnSettings.engineMode
         val app = application as PulseDnsApp
 
-        val isSelectedModeRunning = connectedMode == selectedMode &&
-            (currentState == VpnConnectionState.CONNECTED || currentState == VpnConnectionState.CONNECTING)
+        val isSelectedRunning = (currentState == VpnConnectionState.CONNECTED || currentState == VpnConnectionState.CONNECTING) &&
+            connectedMode == selectedMode &&
+            (selectedMode == AppProtectionMode.DNS_ONLY || activeEngine == selectedEngine)
 
-        if (isSelectedModeRunning) {
+        if (isSelectedRunning) {
             when (selectedMode) {
                 AppProtectionMode.DNS_ONLY -> DnsVpnService.stop(this)
-                AppProtectionMode.WIREGUARD_VPN -> app.wireGuardManager.disconnectAsync()
+                AppProtectionMode.WIREGUARD_VPN -> {
+                    if (selectedEngine == VpnEngineMode.TCP_443_OPENVPN) {
+                        app.openVpnManager.disconnectAsync()
+                    } else {
+                        app.wireGuardManager.disconnectAsync()
+                    }
+                }
             }
         } else {
             if (selectedMode == AppProtectionMode.WIREGUARD_VPN &&
+                selectedEngine == VpnEngineMode.UDP_AMNEZIA_WG &&
                 viewModel.uiState.value.wgSettings.selectedProfile == null
             ) {
                 VpnStateHolder.setError("Önce 'Tek Dokunuşla Ücretsiz WARP Oluştur' ile profil oluşturun veya .conf/QR ekleyin.")
@@ -189,13 +215,27 @@ class MainActivity : ComponentActivity() {
         val app = application as PulseDnsApp
         when (mode) {
             AppProtectionMode.DNS_ONLY -> DnsVpnService.start(this)
-            AppProtectionMode.WIREGUARD_VPN -> app.wireGuardManager.connectSelectedAsync()
+            AppProtectionMode.WIREGUARD_VPN -> {
+                if (viewModel.uiState.value.openVpnSettings.engineMode == VpnEngineMode.TCP_443_OPENVPN) {
+                    app.openVpnManager.connectSelectedAsync()
+                } else {
+                    app.wireGuardManager.connectSelectedAsync()
+                }
+            }
         }
     }
 
     private fun launchConfFilePicker() {
         try {
             confFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+        } catch (_: Exception) {
+            VpnStateHolder.setError("Dosya seçici açılamadı.")
+        }
+    }
+
+    private fun launchOvpnFilePicker() {
+        try {
+            ovpnFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
         } catch (_: Exception) {
             VpnStateHolder.setError("Dosya seçici açılamadı.")
         }
@@ -235,6 +275,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun importOvpnFromUri(uri: Uri) {
+        try {
+            val fileName = resolveDisplayName(uri)
+            val rawText = contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                val text = reader.readText()
+                if (text.length > MAX_OVPN_FILE_CHARS) {
+                    VpnStateHolder.setError("Seçilen dosya bir .ovpn profili için çok büyük.")
+                    return
+                }
+                text
+            } ?: run {
+                VpnStateHolder.setError("Dosya okunamadı.")
+                return
+            }
+
+            val error = viewModel.importOpenVpnConfig(rawConfig = rawText, customName = fileName)
+            if (error != null) {
+                VpnStateHolder.setError(".ovpn içe aktarılamadı: $error")
+            }
+        } catch (e: Exception) {
+            VpnStateHolder.setError("Dosya okuma hatası: ${e.message ?: "Bilinmeyen hata"}")
+        }
+    }
+
     private fun resolveDisplayName(uri: Uri): String? {
         return try {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -265,5 +329,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_AUTO_CONNECT = "extra_auto_connect"
         private const val MAX_CONFIG_FILE_CHARS = 32_768
+        private const val MAX_OVPN_FILE_CHARS = 131_072
     }
 }

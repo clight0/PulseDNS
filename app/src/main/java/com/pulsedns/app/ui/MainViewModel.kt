@@ -7,6 +7,7 @@ import com.pulsedns.app.PulseDnsApp
 import com.pulsedns.app.data.AdminOpResult
 import com.pulsedns.app.data.AnnouncementsLocalState
 import com.pulsedns.app.data.DnsSettings
+import com.pulsedns.app.data.OpenVpnSettings
 import com.pulsedns.app.data.WireGuardSettings
 import com.pulsedns.app.model.AnnouncementCategory
 import com.pulsedns.app.model.AnnouncementMessage
@@ -14,8 +15,12 @@ import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.AppUpdateInfo
 import com.pulsedns.app.model.DnsServer
 import com.pulsedns.app.model.DnsUrlValidator
+import com.pulsedns.app.model.OpenVpnConfigHelper
+import com.pulsedns.app.model.OpenVpnHealthStatus
+import com.pulsedns.app.model.OpenVpnServer
 import com.pulsedns.app.model.ServerTestResult
 import com.pulsedns.app.model.VpnConnectionState
+import com.pulsedns.app.model.VpnEngineMode
 import com.pulsedns.app.model.VpnStats
 import com.pulsedns.app.model.WireGuardConfigHelper
 import com.pulsedns.app.model.WireGuardDnsPreset
@@ -25,6 +30,7 @@ import com.pulsedns.app.model.WireGuardProfile
 import com.pulsedns.app.model.WireGuardTrafficStats
 import com.pulsedns.app.net.CloudflareWarpProvisioner
 import com.pulsedns.app.net.DohClient
+import com.pulsedns.app.net.VpnGateClient
 import com.pulsedns.app.vpn.DnsVpnService
 import com.pulsedns.app.vpn.VpnStateHolder
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,17 +44,22 @@ data class MainUiState(
     val selectedTab: AppProtectionMode = AppProtectionMode.DNS_ONLY,
     val settings: DnsSettings = DnsSettings(),
     val wgSettings: WireGuardSettings = WireGuardSettings(),
+    val openVpnSettings: OpenVpnSettings = OpenVpnSettings(),
     val connectionState: VpnConnectionState = VpnConnectionState.DISCONNECTED,
     val connectedMode: AppProtectionMode? = null,
+    val activeVpnEngine: VpnEngineMode? = null,
     val activeServer: DnsServer? = null,
     val activeWgProfile: WireGuardProfile? = null,
+    val activeOpenVpnServer: OpenVpnServer? = null,
     val stats: VpnStats = VpnStats(),
     val wgStats: WireGuardTrafficStats = WireGuardTrafficStats(),
     val wgHealthStatus: WireGuardHealthStatus = WireGuardHealthStatus.Idle,
+    val openVpnHealthStatus: OpenVpnHealthStatus = OpenVpnHealthStatus.Idle,
     val lastError: String? = null,
     val testResult: ServerTestResult = ServerTestResult.Idle,
     val infoMessage: String? = null,
     val isProvisioningWarp: Boolean = false,
+    val isFetchingOpenVpnServers: Boolean = false,
     val announcementsState: AnnouncementsLocalState = AnnouncementsLocalState(),
     val unreadAnnouncementsCount: Int = 0,
     val popupAnnouncement: AnnouncementMessage? = null,
@@ -64,11 +75,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as PulseDnsApp
     private val dnsRepo = app.preferencesRepository
     private val wgRepo = app.wireGuardRepository
+    private val openVpnRepo = app.openVpnRepository
     private val announcementsRepo = app.announcementsRepository
     private val wgManager = app.wireGuardManager
+    private val openVpnManager = app.openVpnManager
 
     // Always launch directly onto the DNS tab first, then let user switch to VPN tab.
-    // If WireGuard VPN is already actively running when returning to the app, reflect it.
+    // If a full VPN is already actively running when returning to the app, reflect it.
     private val selectedTabFlow = MutableStateFlow(
         if (VpnStateHolder.connectedMode.value == AppProtectionMode.WIREGUARD_VPN &&
             (VpnStateHolder.connectionState.value == VpnConnectionState.CONNECTED ||
@@ -83,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val testResultFlow = MutableStateFlow<ServerTestResult>(ServerTestResult.Idle)
     private val infoMessageFlow = MutableStateFlow<String?>(null)
     private val provisioningWarpFlow = MutableStateFlow(false)
+    private val fetchingOpenVpnFlow = MutableStateFlow(false)
     private val popupAnnouncementFlow = MutableStateFlow<AnnouncementMessage?>(null)
     private val updateInfoFlow = MutableStateFlow<AppUpdateInfo?>(null)
     private val latestReleaseVersionFlow = MutableStateFlow<String?>(null)
@@ -91,24 +105,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val updateFeedbackFlow = MutableStateFlow<AdminUiFeedback?>(null)
 
     private val vpnRuntimeFlow = combine(
-        VpnStateHolder.connectionState,
-        VpnStateHolder.connectedMode,
-        VpnStateHolder.activeServer,
-        VpnStateHolder.activeWgProfile,
-        VpnStateHolder.stats,
-        VpnStateHolder.wgStats,
-        VpnStateHolder.wgHealthStatus,
-        VpnStateHolder.lastError
-    ) { values ->
+        combine(
+            VpnStateHolder.connectionState,
+            VpnStateHolder.connectedMode,
+            VpnStateHolder.activeVpnEngine,
+            VpnStateHolder.activeServer,
+            VpnStateHolder.activeWgProfile
+        ) { conn, mode, engine, dns, wg ->
+            listOf(conn, mode, engine, dns, wg)
+        },
+        combine(
+            VpnStateHolder.activeOpenVpnServer,
+            VpnStateHolder.stats,
+            VpnStateHolder.wgStats,
+            VpnStateHolder.wgHealthStatus,
+            VpnStateHolder.openVpnHealthStatus,
+            VpnStateHolder.lastError
+        ) { values ->
+            values
+        }
+    ) { left, right ->
         VpnRuntimeSnapshot(
-            connectionState = values[0] as VpnConnectionState,
-            connectedMode = values[1] as AppProtectionMode?,
-            activeServer = values[2] as DnsServer?,
-            activeWgProfile = values[3] as WireGuardProfile?,
-            stats = values[4] as VpnStats,
-            wgStats = values[5] as WireGuardTrafficStats,
-            wgHealthStatus = values[6] as WireGuardHealthStatus,
-            lastError = values[7] as String?
+            connectionState = left[0] as VpnConnectionState,
+            connectedMode = left[1] as AppProtectionMode?,
+            activeVpnEngine = left[2] as VpnEngineMode?,
+            activeServer = left[3] as DnsServer?,
+            activeWgProfile = left[4] as WireGuardProfile?,
+            activeOpenVpnServer = right[0] as OpenVpnServer?,
+            stats = right[1] as VpnStats,
+            wgStats = right[2] as WireGuardTrafficStats,
+            wgHealthStatus = right[3] as WireGuardHealthStatus,
+            openVpnHealthStatus = right[4] as OpenVpnHealthStatus,
+            lastError = right[5] as String?
         )
     }
 
@@ -135,39 +163,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    val uiState: StateFlow<MainUiState> = combine(
+    private val extrasFlow = combine(
+        testResultFlow,
+        infoMessageFlow,
+        provisioningWarpFlow,
+        fetchingOpenVpnFlow
+    ) { test, info, warp, fetchingOvpn ->
+        UiExtras(test, info, warp, fetchingOvpn)
+    }
+
+    private val settingsBundleFlow = combine(
         selectedTabFlow,
         dnsRepo.settingsFlow,
         wgRepo.settingsFlow,
-        vpnRuntimeFlow,
-        combine(testResultFlow, infoMessageFlow, provisioningWarpFlow) { test, info, warp ->
-            Triple(test, info, warp)
-        },
-        adminUiFlow
-    ) { values ->
-        val selectedTab = values[0] as AppProtectionMode
-        val dnsSettings = values[1] as DnsSettings
-        val wgSettings = values[2] as WireGuardSettings
-        val runtime = values[3] as VpnRuntimeSnapshot
-        @Suppress("UNCHECKED_CAST")
-        val extras = values[4] as Triple<ServerTestResult, String?, Boolean>
-        val admin = values[5] as AdminUiSnapshot
+        openVpnRepo.settingsFlow
+    ) { tab, dns, wg, ovpn ->
+        SettingsBundle(tab, dns, wg, ovpn)
+    }
 
+    val uiState: StateFlow<MainUiState> = combine(
+        settingsBundleFlow,
+        vpnRuntimeFlow,
+        extrasFlow,
+        adminUiFlow
+    ) { settingsBundle, runtime, extras, admin ->
         MainUiState(
-            selectedTab = selectedTab,
-            settings = dnsSettings,
-            wgSettings = wgSettings,
+            selectedTab = settingsBundle.selectedTab,
+            settings = settingsBundle.dnsSettings,
+            wgSettings = settingsBundle.wgSettings,
+            openVpnSettings = settingsBundle.openVpnSettings,
             connectionState = runtime.connectionState,
             connectedMode = runtime.connectedMode,
+            activeVpnEngine = runtime.activeVpnEngine,
             activeServer = runtime.activeServer,
             activeWgProfile = runtime.activeWgProfile,
+            activeOpenVpnServer = runtime.activeOpenVpnServer,
             stats = runtime.stats,
             wgStats = runtime.wgStats,
             wgHealthStatus = runtime.wgHealthStatus,
+            openVpnHealthStatus = runtime.openVpnHealthStatus,
             lastError = runtime.lastError,
-            testResult = extras.first,
-            infoMessage = extras.second,
-            isProvisioningWarp = extras.third,
+            testResult = extras.testResult,
+            infoMessage = extras.infoMessage,
+            isProvisioningWarp = extras.isProvisioningWarp,
+            isFetchingOpenVpnServers = extras.isFetchingOpenVpnServers,
             announcementsState = admin.localState,
             unreadAnnouncementsCount = admin.unreadCount,
             popupAnnouncement = admin.popup,
@@ -588,6 +627,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         infoMessageFlow.value = null
     }
 
+    fun setVpnEngineMode(mode: VpnEngineMode) {
+        viewModelScope.launch {
+            openVpnRepo.setEngineMode(mode)
+        }
+    }
+
+    fun refreshOpenVpnServers() {
+        if (fetchingOpenVpnFlow.value) return
+        viewModelScope.launch {
+            fetchingOpenVpnFlow.value = true
+            VpnStateHolder.clearError()
+            try {
+                val res = VpnGateClient.fetchLiveTcp443Servers()
+                if (res.isSuccess) {
+                    val servers = res.getOrThrow()
+                    openVpnRepo.replaceLiveServers(servers)
+                    infoMessageFlow.value = "${servers.size} canlı TCP 443 (HTTPS benzeri) sunucu güncellendi. Bağlanmak için güç düğmesine dokunun."
+                } else {
+                    VpnStateHolder.setError(
+                        res.exceptionOrNull()?.message ?: "Canlı TCP 443 sunucuları alınamadı."
+                    )
+                }
+            } finally {
+                fetchingOpenVpnFlow.value = false
+            }
+        }
+    }
+
+    fun selectOpenVpnServer(server: OpenVpnServer) {
+        viewModelScope.launch {
+            openVpnRepo.selectServer(server.id)
+            if (isOpenVpnRunning()) {
+                openVpnManager.connect(server)
+            }
+        }
+    }
+
+    fun tryNextOpenVpnServer() {
+        openVpnManager.tryNextServerAsync()
+    }
+
+    fun recheckOpenVpnHealth() {
+        openVpnManager.recheckHealthAsync()
+    }
+
+    fun importOpenVpnConfig(rawConfig: String, customName: String? = null): String? {
+        val parsed = OpenVpnConfigHelper.parseAndSanitize(
+            rawConfig = rawConfig,
+            fallbackName = customName
+        )
+        if (parsed.isFailure) {
+            return parsed.exceptionOrNull()?.message ?: "Geçersiz OpenVPN (.ovpn) dosyası."
+        }
+        val meta = parsed.getOrThrow()
+        val finalName = customName
+            ?.substringAfterLast('/')
+            ?.removeSuffix(".ovpn")
+            ?.removeSuffix(".txt")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: meta.suggestedName
+
+        viewModelScope.launch {
+            val saved = openVpnRepo.addCustomProfile(
+                name = finalName,
+                host = meta.host,
+                port = meta.port,
+                protocol = meta.protocol,
+                ovpnConfig = meta.normalizedConfig
+            )
+            wgRepo.setActiveMode(AppProtectionMode.WIREGUARD_VPN)
+            selectedTabFlow.value = AppProtectionMode.WIREGUARD_VPN
+            infoMessageFlow.value = "'${saved.name}' (${saved.endpointPreview}) eklendi."
+            if (isOpenVpnRunning()) {
+                openVpnManager.connect(saved)
+            }
+        }
+        return null
+    }
+
+    fun deleteOpenVpnProfile(profileId: String) {
+        viewModelScope.launch {
+            val wasActive = uiState.value.activeOpenVpnServer?.id == profileId && isOpenVpnRunning()
+            openVpnRepo.deleteCustomProfile(profileId)
+            if (wasActive) {
+                openVpnManager.disconnect()
+            }
+        }
+    }
+
     private fun isDnsRunning(): Boolean {
         val state = VpnStateHolder.connectionState.value
         val mode = VpnStateHolder.connectedMode.value
@@ -599,17 +728,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = VpnStateHolder.connectionState.value
         val mode = VpnStateHolder.connectedMode.value
         return mode == AppProtectionMode.WIREGUARD_VPN &&
+            VpnStateHolder.activeVpnEngine.value == VpnEngineMode.UDP_AMNEZIA_WG &&
             (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING)
     }
+
+    private fun isOpenVpnRunning(): Boolean {
+        val state = VpnStateHolder.connectionState.value
+        val mode = VpnStateHolder.connectedMode.value
+        return mode == AppProtectionMode.WIREGUARD_VPN &&
+            VpnStateHolder.activeVpnEngine.value == VpnEngineMode.TCP_443_OPENVPN &&
+            (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING)
+    }
+
+    private data class SettingsBundle(
+        val selectedTab: AppProtectionMode,
+        val dnsSettings: DnsSettings,
+        val wgSettings: WireGuardSettings,
+        val openVpnSettings: OpenVpnSettings
+    )
+
+    private data class UiExtras(
+        val testResult: ServerTestResult,
+        val infoMessage: String?,
+        val isProvisioningWarp: Boolean,
+        val isFetchingOpenVpnServers: Boolean
+    )
 
     private data class VpnRuntimeSnapshot(
         val connectionState: VpnConnectionState,
         val connectedMode: AppProtectionMode?,
+        val activeVpnEngine: VpnEngineMode?,
         val activeServer: DnsServer?,
         val activeWgProfile: WireGuardProfile?,
+        val activeOpenVpnServer: OpenVpnServer?,
         val stats: VpnStats,
         val wgStats: WireGuardTrafficStats,
         val wgHealthStatus: WireGuardHealthStatus,
+        val openVpnHealthStatus: OpenVpnHealthStatus,
         val lastError: String?
     )
 

@@ -6,6 +6,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import com.pulsedns.app.data.WireGuardRepository
 import com.pulsedns.app.model.AppProtectionMode
+import com.pulsedns.app.model.VpnEngineMode
 import com.pulsedns.app.model.WireGuardDpiMode
 import com.pulsedns.app.model.WireGuardHealthStatus
 import com.pulsedns.app.model.WireGuardProfile
@@ -32,13 +33,14 @@ import java.io.StringReader
 
 /**
  * Manages userspace AmneziaWG / WireGuard full-tunnel VPN lifecycle via [GoBackend]
- * with DPI-bypass obfuscation (junk packets Jc/Jmin/Jmax and QUIC mimicry I1),
+ * with DPI-bypass obfuscation (junk packets Jc/Jmin/Jmax),
  * low-bandwidth tuning (IPv4-only, MTU 1220/1180, keepalive 15s),
  * real HTTP 204 health checks, and automatic failover.
  */
 class WireGuardManager(
     private val appContext: Context,
-    private val repository: WireGuardRepository
+    private val repository: WireGuardRepository,
+    private val openVpnManagerProvider: (() -> OpenVpnManager)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMutex = Mutex()
@@ -319,9 +321,16 @@ class WireGuardManager(
     private suspend fun bringUpTunnel(profile: WireGuardProfile): Boolean = withContext(Dispatchers.IO) {
         stateMutex.withLock {
             try {
-                if (VpnStateHolder.connectedMode.value == AppProtectionMode.DNS_ONLY) {
-                    DnsVpnService.stop(appContext)
-                    delay(250L)
+                when {
+                    VpnStateHolder.connectedMode.value == AppProtectionMode.DNS_ONLY -> {
+                        DnsVpnService.stop(appContext)
+                        delay(250L)
+                    }
+                    VpnStateHolder.connectedMode.value == AppProtectionMode.WIREGUARD_VPN &&
+                        VpnStateHolder.activeVpnEngine.value == VpnEngineMode.TCP_443_OPENVPN -> {
+                        openVpnManagerProvider?.invoke()?.disconnect()
+                        delay(250L)
+                    }
                 }
 
                 VpnStateHolder.setWgConnecting(profile)
