@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PulseDNS</string>
-    <string name="vpn_notification_channel_name">DNS Koruma Durumu</string>
-    <string name="vpn_notification_channel_desc">Şifreli DNS bağlantısı aktifken kalıcı durum bildirimi gösterir.</string>
+    <string name="vpn_notification_channel_name">DNS &amp; VPN Koruma Durumu</string>
+    <string name="vpn_notification_channel_desc">Şifreli DNS veya WireGuard VPN bağlantısı aktifken kalıcı durum bildirimi gösterir.</string>
     <string name="vpn_notification_title">PulseDNS Koruma Aktif</string>
     <string name="vpn_notification_text">Şifreli DNS (DoH): %1$s</string>
+    <string name="wg_notification_title">PulseDNS WireGuard VPN Aktif</string>
+    <string name="wg_notification_text">Tam VPN Tüneli: %1$s</string>
     <string name="vpn_action_disconnect">Bağlantıyı Kes</string>
 </resources>

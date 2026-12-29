@@ -46,6 +46,11 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk "PulseDNS-${TAG}-debug.apk"
           gh release create "${TAG}" "PulseDNS-${TAG}-debug.apk" \
             --title "PulseDNS ${TAG}" \
-            --notes "PulseDNS Android DNS-over-HTTPS (DoH) uygulaması ${TAG} sürümü.
+            --notes "PulseDNS ${TAG} — Şifreli DNS (DoH) + Tam VPN (WireGuard) Android uygulaması.
+
+          ### Öne Çıkanlar
+          - **Şifreli DNS (DoH):** Intra tarzı yalnızca DNS yönlendirmesi (Cloudflare, Google, Quad9, AdGuard + özel DoH URL)
+          - **Tam VPN (WireGuard):** Resmi \`GoBackend\` WireGuard motoru, \`.conf\` dosya içe aktarma, kamera ile QR tarama, metin yapıştırma ve canlı RX/TX trafik sayaçları
+          - **Ücretsiz Config Rehberi:** Proton VPN Free, Cloudflare WARP veya kendi sunucunuzdan ücretsiz WireGuard profili ekleme desteği
 
           > Not: Ekli APK debug imzalıdır; Android cihazda kurulum için 'Bilinmeyen kaynaklardan uygulama yükleme' izni gerekebilir."

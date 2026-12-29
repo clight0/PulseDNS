@@ -18,6 +18,7 @@ import com.pulsedns.app.MainActivity
 import com.pulsedns.app.PulseDnsApp
 import com.pulsedns.app.R
 import com.pulsedns.app.data.DnsSettings
+import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.DnsServer
 import com.pulsedns.app.net.DnsMessage
 import com.pulsedns.app.net.DohClient
@@ -64,8 +65,11 @@ class DnsVpnService : VpnService() {
             }
             ACTION_START, ACTION_RELOAD, SERVICE_INTERFACE, null -> {
                 serviceScope.launch {
-                    val repo = (application as PulseDnsApp).preferencesRepository
-                    val settings = repo.getCurrentSettings()
+                    val app = application as PulseDnsApp
+                    if (VpnStateHolder.connectedMode.value == AppProtectionMode.WIREGUARD_VPN) {
+                        app.wireGuardManager.disconnect()
+                    }
+                    val settings = app.preferencesRepository.getCurrentSettings()
                     startOrRestartTunnel(settings)
                 }
                 return START_STICKY
@@ -295,7 +299,7 @@ class DnsVpnService : VpnService() {
     private fun stopVpnTunnel() {
         Log.i(TAG, "Stopping DNS VPN tunnel")
         tearDownTunnelResources()
-        VpnStateHolder.setDisconnected()
+        VpnStateHolder.setDisconnected(expectedMode = AppProtectionMode.DNS_ONLY)
         stopForegroundCompat()
         requestTileRefresh()
         stopSelf()
@@ -324,7 +328,7 @@ class DnsVpnService : VpnService() {
     override fun onDestroy() {
         tearDownTunnelResources()
         serviceScope.cancel()
-        VpnStateHolder.setDisconnected()
+        VpnStateHolder.setDisconnected(expectedMode = AppProtectionMode.DNS_ONLY)
         requestTileRefresh()
         super.onDestroy()
     }

@@ -4,15 +4,25 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.pulsedns.app.data.DnsPreferencesRepository
+import com.pulsedns.app.data.WireGuardRepository
+import com.pulsedns.app.vpn.WireGuardManager
 
 class PulseDnsApp : Application() {
 
     lateinit var preferencesRepository: DnsPreferencesRepository
         private set
 
+    lateinit var wireGuardRepository: WireGuardRepository
+        private set
+
+    lateinit var wireGuardManager: WireGuardManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         preferencesRepository = DnsPreferencesRepository(this)
+        wireGuardRepository = WireGuardRepository(this)
+        wireGuardManager = WireGuardManager(this, wireGuardRepository)
         createNotificationChannel()
     }
 

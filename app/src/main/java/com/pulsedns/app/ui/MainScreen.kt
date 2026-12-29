@@ -32,17 +32,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +64,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -80,13 +88,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.DnsServer
 import com.pulsedns.app.model.ServerTestResult
 import com.pulsedns.app.model.VpnConnectionState
 import com.pulsedns.app.model.VpnStats
+import com.pulsedns.app.model.WireGuardConfigHelper
+import com.pulsedns.app.model.WireGuardProfile
+import com.pulsedns.app.model.WireGuardTrafficStats
 import com.pulsedns.app.ui.theme.AmberConnecting
 import com.pulsedns.app.ui.theme.CoralError
 import com.pulsedns.app.ui.theme.EmeraldPrimary
+import com.pulsedns.app.ui.theme.SkySecondary
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -94,20 +107,56 @@ import java.util.Locale
 @Composable
 fun MainScreen(
     uiState: MainUiState,
+    onSelectMode: (AppProtectionMode) -> Unit,
     onToggleVpn: () -> Unit,
     onSelectServer: (DnsServer) -> Unit,
     onAddCustomServer: (name: String, url: String, bootstrapIps: String) -> String?,
     onDeleteCustomServer: (String) -> Unit,
     onTestServer: () -> Unit,
     onToggleIpv6: (Boolean) -> Unit,
+    onSelectWireGuardProfile: (WireGuardProfile) -> Unit,
+    onDeleteWireGuardProfile: (String) -> Unit,
+    onImportConfFile: () -> Unit,
+    onScanQrCode: () -> Unit,
+    onPasteWireGuardConfig: (name: String, rawConfig: String) -> String?,
+    onOpenUrl: (String) -> Unit,
     onOpenSystemVpnSettings: () -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    onDismissInfo: () -> Unit
 ) {
     var showAddServerDialog by remember { mutableStateOf(false) }
+    var showPasteWgDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
+    val selectedMode = uiState.wgSettings.activeMode
     val selectedServer = uiState.settings.selectedServer
     val allServers = uiState.settings.allServers
+    val selectedWgProfile = uiState.wgSettings.selectedProfile
+    val wgProfiles = uiState.wgSettings.profiles
+
+    val isSelectedModeActive = uiState.connectedMode == selectedMode &&
+        (uiState.connectionState == VpnConnectionState.CONNECTED ||
+            uiState.connectionState == VpnConnectionState.CONNECTING)
+
+    val displayedConnectionState = when {
+        uiState.connectionState == VpnConnectionState.ERROR -> VpnConnectionState.ERROR
+        isSelectedModeActive -> uiState.connectionState
+        else -> VpnConnectionState.DISCONNECTED
+    }
+
+    val otherModeRunningBanner = if (
+        uiState.connectionState == VpnConnectionState.CONNECTED &&
+        uiState.connectedMode != null &&
+        uiState.connectedMode != selectedMode
+    ) {
+        if (uiState.connectedMode == AppProtectionMode.WIREGUARD_VPN) {
+            "Arka planda Tam VPN (${uiState.activeWgProfile?.name ?: "WireGuard"}) aktif. Başlatırsanız Şifreli DNS moduna geçilir."
+        } else {
+            "Arka planda Şifreli DNS (${uiState.activeServer?.name ?: "DoH"}) aktif. Başlatırsanız Tam VPN moduna geçilir."
+        }
+    } else {
+        null
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -124,7 +173,11 @@ fun MainScreen(
                         Icon(
                             imageVector = Icons.Rounded.Shield,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = if (selectedMode == AppProtectionMode.WIREGUARD_VPN) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
@@ -151,11 +204,34 @@ fun MainScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
-                top = 8.dp,
+                top = 4.dp,
                 bottom = 32.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Mode Switcher (DNS-Only DoH vs WireGuard Full VPN)
+            item(key = "mode_switcher") {
+                ModeSwitcherPill(
+                    selectedMode = selectedMode,
+                    connectedMode = if (uiState.connectionState == VpnConnectionState.CONNECTED) {
+                        uiState.connectedMode
+                    } else {
+                        null
+                    },
+                    onSelectMode = onSelectMode
+                )
+            }
+
+            // Info banner if present
+            if (!uiState.infoMessage.isNullOrBlank()) {
+                item(key = "info_banner") {
+                    InfoBanner(
+                        message = uiState.infoMessage,
+                        onDismiss = onDismissInfo
+                    )
+                }
+            }
+
             // Error banner if present
             if (!uiState.lastError.isNullOrBlank()) {
                 item(key = "error_banner") {
@@ -169,75 +245,143 @@ fun MainScreen(
             // Hero Shield / Power Section
             item(key = "hero_shield") {
                 ProtectionHeroCard(
-                    connectionState = uiState.connectionState,
-                    serverName = (uiState.activeServer ?: selectedServer).name,
+                    mode = selectedMode,
+                    connectionState = displayedConnectionState,
+                    targetLabel = when (selectedMode) {
+                        AppProtectionMode.DNS_ONLY -> (uiState.activeServer ?: selectedServer).name
+                        AppProtectionMode.WIREGUARD_VPN -> (uiState.activeWgProfile ?: selectedWgProfile)?.name
+                            ?: "Profil seçilmedi"
+                    },
+                    otherModeHint = otherModeRunningBanner,
+                    canStart = selectedMode == AppProtectionMode.DNS_ONLY || selectedWgProfile != null,
                     onToggleVpn = onToggleVpn
                 )
             }
 
-            // Live stats row
-            item(key = "stats_row") {
-                AnimatedVisibility(visible = uiState.connectionState == VpnConnectionState.CONNECTED) {
-                    LiveStatsRow(stats = uiState.stats)
+            if (selectedMode == AppProtectionMode.DNS_ONLY) {
+                // Live DoH stats row
+                item(key = "dns_stats_row") {
+                    AnimatedVisibility(
+                        visible = displayedConnectionState == VpnConnectionState.CONNECTED
+                    ) {
+                        LiveDnsStatsRow(stats = uiState.stats)
+                    }
                 }
-            }
 
-            // Active server diagnostic card
-            item(key = "active_server_card") {
-                ActiveServerTestCard(
-                    server = selectedServer,
-                    testResult = uiState.testResult,
-                    onTestClick = onTestServer
-                )
-            }
+                // Active server diagnostic card
+                item(key = "active_server_card") {
+                    ActiveServerTestCard(
+                        server = selectedServer,
+                        testResult = uiState.testResult,
+                        onTestClick = onTestServer
+                    )
+                }
 
-            // Servers section header
-            item(key = "servers_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
+                // Servers section header
+                item(key = "servers_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "DNS Sunucuları (DoH)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Tüm DNS sorgularınız HTTPS ile şifrelenir",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { showAddServerDialog = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Özel Ekle")
+                        }
+                    }
+                }
+
+                // Server cards list
+                items(items = allServers, key = { it.id }) { server ->
+                    DnsServerCard(
+                        server = server,
+                        isSelected = server.id == selectedServer.id,
+                        onSelect = { onSelectServer(server) },
+                        onDelete = if (server.isCustom) {
+                            { onDeleteCustomServer(server.id) }
+                        } else {
+                            null
+                        }
+                    )
+                }
+            } else {
+                // Live WireGuard RX/TX stats row
+                item(key = "wg_stats_row") {
+                    AnimatedVisibility(
+                        visible = displayedConnectionState == VpnConnectionState.CONNECTED
+                    ) {
+                        LiveWireGuardStatsRow(stats = uiState.wgStats)
+                    }
+                }
+
+                // Import action bar (.conf / QR / Paste)
+                item(key = "wg_import_actions") {
+                    WireGuardImportCard(
+                        onImportFile = onImportConfFile,
+                        onScanQr = onScanQrCode,
+                        onPasteText = { showPasteWgDialog = true }
+                    )
+                }
+
+                // Profiles header
+                item(key = "wg_profiles_header") {
+                    Column(modifier = Modifier.padding(top = 4.dp)) {
                         Text(
-                            text = "DNS Sunucuları (DoH)",
+                            text = "WireGuard Profilleri",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Tüm DNS sorgularınız HTTPS ile şifrelenir",
+                            text = "Tüm internet trafiğiniz seçili tünel üzerinden şifrelenir",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    FilledTonalButton(
-                        onClick = { showAddServerDialog = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                }
+
+                if (wgProfiles.isEmpty()) {
+                    item(key = "wg_empty_state") {
+                        EmptyWireGuardProfilesCard()
+                    }
+                } else {
+                    items(items = wgProfiles, key = { it.id }) { profile ->
+                        WireGuardProfileCard(
+                            profile = profile,
+                            isSelected = profile.id == selectedWgProfile?.id,
+                            onSelect = { onSelectWireGuardProfile(profile) },
+                            onDelete = { onDeleteWireGuardProfile(profile.id) }
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Özel Ekle")
                     }
                 }
-            }
 
-            // Server cards list
-            items(items = allServers, key = { it.id }) { server ->
-                DnsServerCard(
-                    server = server,
-                    isSelected = server.id == selectedServer.id,
-                    onSelect = { onSelectServer(server) },
-                    onDelete = if (server.isCustom) {
-                        { onDeleteCustomServer(server.id) }
-                    } else {
-                        null
-                    }
-                )
+                // Free WireGuard config setup guide
+                item(key = "wg_free_guide") {
+                    FreeWireGuardGuideCard(
+                        onOpenProtonDownloads = {
+                            onOpenUrl("https://account.protonvpn.com/downloads")
+                        }
+                    )
+                }
             }
         }
     }
@@ -249,6 +393,19 @@ fun MainScreen(
                 val err = onAddCustomServer(name, url, ips)
                 if (err == null) {
                     showAddServerDialog = false
+                }
+                err
+            }
+        )
+    }
+
+    if (showPasteWgDialog) {
+        PasteWireGuardDialog(
+            onDismiss = { showPasteWgDialog = false },
+            onSave = { name, rawConfig ->
+                val err = onPasteWireGuardConfig(name, rawConfig)
+                if (err == null) {
+                    showPasteWgDialog = false
                 }
                 err
             }
@@ -269,17 +426,114 @@ fun MainScreen(
 }
 
 @Composable
+private fun ModeSwitcherPill(
+    selectedMode: AppProtectionMode,
+    connectedMode: AppProtectionMode?,
+    onSelectMode: (AppProtectionMode) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ModeTabItem(
+                title = "Şifreli DNS",
+                isSelected = selectedMode == AppProtectionMode.DNS_ONLY,
+                isActiveConnection = connectedMode == AppProtectionMode.DNS_ONLY,
+                accent = MaterialTheme.colorScheme.primary,
+                icon = Icons.Rounded.Dns,
+                onClick = { onSelectMode(AppProtectionMode.DNS_ONLY) },
+                modifier = Modifier.weight(1f)
+            )
+            ModeTabItem(
+                title = "Tam VPN (WG)",
+                isSelected = selectedMode == AppProtectionMode.WIREGUARD_VPN,
+                isActiveConnection = connectedMode == AppProtectionMode.WIREGUARD_VPN,
+                accent = MaterialTheme.colorScheme.secondary,
+                icon = Icons.Rounded.VpnKey,
+                onClick = { onSelectMode(AppProtectionMode.WIREGUARD_VPN) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeTabItem(
+    title: String,
+    isSelected: Boolean,
+    isActiveConnection: Boolean,
+    accent: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (isSelected) accent.copy(alpha = 0.16f) else Color.Transparent
+    val contentColor = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp, horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = contentColor,
+            maxLines = 1
+        )
+        if (isActiveConnection) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+        }
+    }
+}
+
+@Composable
 private fun ProtectionHeroCard(
+    mode: AppProtectionMode,
     connectionState: VpnConnectionState,
-    serverName: String,
+    targetLabel: String,
+    otherModeHint: String?,
+    canStart: Boolean,
     onToggleVpn: () -> Unit
 ) {
     val isConnected = connectionState == VpnConnectionState.CONNECTED
     val isConnecting = connectionState == VpnConnectionState.CONNECTING
+    val activeBrandColor = if (mode == AppProtectionMode.WIREGUARD_VPN) {
+        MaterialTheme.colorScheme.secondary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
 
     val accentColor by animateColorAsState(
         targetValue = when (connectionState) {
-            VpnConnectionState.CONNECTED -> MaterialTheme.colorScheme.primary
+            VpnConnectionState.CONNECTED -> activeBrandColor
             VpnConnectionState.CONNECTING -> AmberConnecting
             VpnConnectionState.ERROR -> CoralError
             VpnConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.outline
@@ -312,28 +566,26 @@ private fun ProtectionHeroCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 28.dp, horizontal = 20.dp),
+                .padding(vertical = 24.dp, horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(188.dp)
+                modifier = Modifier.size(180.dp)
             ) {
-                // Animated outer aura when connected
                 if (isConnected) {
                     Box(
                         modifier = Modifier
-                            .size(164.dp)
+                            .size(156.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
                             .background(accentColor.copy(alpha = 0.14f))
                     )
                 }
 
-                // Secondary ring
                 Box(
                     modifier = Modifier
-                        .size(156.dp)
+                        .size(148.dp)
                         .clip(CircleShape)
                         .border(
                             width = 2.dp,
@@ -342,19 +594,15 @@ private fun ProtectionHeroCard(
                         )
                 )
 
-                // Interactive Power Button
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(132.dp)
+                        .size(126.dp)
                         .clip(CircleShape)
                         .background(
                             brush = Brush.verticalGradient(
                                 colors = if (isConnected) {
-                                    listOf(
-                                        accentColor,
-                                        accentColor.copy(alpha = 0.78f)
-                                    )
+                                    listOf(accentColor, accentColor.copy(alpha = 0.78f))
                                 } else {
                                     listOf(
                                         MaterialTheme.colorScheme.surfaceVariant,
@@ -363,40 +611,50 @@ private fun ProtectionHeroCard(
                                 }
                             )
                         )
-                        .clickable(enabled = !isConnecting, onClick = onToggleVpn)
+                        .clickable(
+                            enabled = !isConnecting && (isConnected || canStart),
+                            onClick = onToggleVpn
+                        )
                 ) {
                     if (isConnecting) {
                         CircularProgressIndicator(
                             color = AmberConnecting,
                             strokeWidth = 3.5.dp,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(42.dp)
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PowerSettingsNew,
                             contentDescription = if (isConnected) "Bağlantıyı kes" else "Korumayı başlat",
-                            tint = if (isConnected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(52.dp)
+                            tint = when {
+                                isConnected -> MaterialTheme.colorScheme.onPrimary
+                                !canStart -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(50.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Status pill
             Surface(
                 shape = RoundedCornerShape(50),
                 color = accentColor.copy(alpha = 0.15f)
             ) {
+                val badgeText = when (connectionState) {
+                    VpnConnectionState.CONNECTED -> if (mode == AppProtectionMode.WIREGUARD_VPN) {
+                        "WIREGUARD VPN AKTİF"
+                    } else {
+                        "DNS KORUMASI AKTİF"
+                    }
+                    VpnConnectionState.CONNECTING -> "BAĞLANIYOR..."
+                    VpnConnectionState.ERROR -> "BAĞLANTI HATASI"
+                    VpnConnectionState.DISCONNECTED -> "KORUMA KAPALI"
+                }
                 Text(
-                    text = when (connectionState) {
-                        VpnConnectionState.CONNECTED -> "KORUMA AKTİF"
-                        VpnConnectionState.CONNECTING -> "BAĞLANIYOR..."
-                        VpnConnectionState.ERROR -> "BAĞLANTI HATASI"
-                        VpnConnectionState.DISCONNECTED -> "KORUMA KAPALI"
-                    },
+                    text = badgeText,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = if (connectionState == VpnConnectionState.DISCONNECTED) {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -410,21 +668,44 @@ private fun ProtectionHeroCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = when (connectionState) {
-                    VpnConnectionState.CONNECTED -> "DNS sorgularınız $serverName ile şifreleniyor"
-                    VpnConnectionState.CONNECTING -> "$serverName tüneli hazırlanıyor..."
-                    VpnConnectionState.ERROR -> "Tekrar bağlanmak için düğmeye dokunun"
-                    VpnConnectionState.DISCONNECTED -> "Başlatmak için güç düğmesine dokunun"
+                text = when {
+                    connectionState == VpnConnectionState.CONNECTED && mode == AppProtectionMode.WIREGUARD_VPN ->
+                        "Tüm trafiğiniz $targetLabel tüneliyle şifreleniyor"
+                    connectionState == VpnConnectionState.CONNECTED ->
+                        "DNS sorgularınız $targetLabel ile şifreleniyor"
+                    connectionState == VpnConnectionState.CONNECTING ->
+                        "$targetLabel tüneli hazırlanıyor..."
+                    connectionState == VpnConnectionState.ERROR ->
+                        "Tekrar bağlanmak için düğmeye dokunun"
+                    mode == AppProtectionMode.WIREGUARD_VPN && !canStart ->
+                        "Başlatmak için aşağıdan bir WireGuard profili ekleyin"
+                    else ->
+                        "Başlatmak için güç düğmesine dokunun"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (otherModeHint != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        text = otherModeHint,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun LiveStatsRow(stats: VpnStats) {
+private fun LiveDnsStatsRow(stats: VpnStats) {
     var elapsedSec by remember(stats.connectedSinceMs) { mutableLongStateOf(0L) }
 
     LaunchedEffect(stats.connectedSinceMs) {
@@ -442,16 +723,56 @@ private fun LiveStatsRow(stats: VpnStats) {
         StatMiniCard(
             title = "Sorgu",
             value = stats.totalQueries.toString(),
+            accent = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
         )
         StatMiniCard(
             title = "Ort. Gecikme",
             value = stats.avgLatencyMs?.let { "$it ms" } ?: "—",
+            accent = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
         )
         StatMiniCard(
             title = "Süre",
             value = formatDuration(elapsedSec),
+            accent = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun LiveWireGuardStatsRow(stats: WireGuardTrafficStats) {
+    var elapsedSec by remember(stats.connectedSinceMs) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(stats.connectedSinceMs) {
+        val start = stats.connectedSinceMs ?: return@LaunchedEffect
+        while (true) {
+            elapsedSec = ((System.currentTimeMillis() - start) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        StatMiniCard(
+            title = "İndirilen",
+            value = WireGuardConfigHelper.formatBytes(stats.rxBytes),
+            accent = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.weight(1f)
+        )
+        StatMiniCard(
+            title = "Gönderilen",
+            value = WireGuardConfigHelper.formatBytes(stats.txBytes),
+            accent = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.weight(1f)
+        )
+        StatMiniCard(
+            title = "Süre",
+            value = formatDuration(elapsedSec),
+            accent = MaterialTheme.colorScheme.secondary,
             modifier = Modifier.weight(1f)
         )
     }
@@ -461,6 +782,7 @@ private fun LiveStatsRow(stats: VpnStats) {
 private fun StatMiniCard(
     title: String,
     value: String,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -472,14 +794,15 @@ private fun StatMiniCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(horizontal = 10.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -488,6 +811,304 @@ private fun StatMiniCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
+        }
+    }
+}
+
+@Composable
+private fun WireGuardImportCard(
+    onImportFile: () -> Unit,
+    onScanQr: () -> Unit,
+    onPasteText: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "WireGuard Yapılandırması İçe Aktar",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onImportFile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(".conf", maxLines = 1)
+                }
+
+                FilledTonalButton(
+                    onClick = onScanQr,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("QR Tara", maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onPasteText,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Yapıştır", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyWireGuardProfilesCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VpnKey,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(32.dp)
+            )
+            Text(
+                text = "Henüz WireGuard profili yok",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = "Proton VPN Free, Cloudflare WARP veya kendi sunucunuzdan aldığınız .conf dosyasını ya da QR kodunu yukarıdan ekleyin.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WireGuardProfileCard(
+    profile: WireGuardProfile,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.secondary
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onSelect),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                SkySecondary.copy(alpha = 0.12f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = if (isSelected) Icons.Rounded.CheckCircle
+                else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (isSelected) MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(22.dp)
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = profile.name,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Sunucu: ${profile.endpointPreview}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (profile.addressPreview.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "IP: ${profile.addressPreview}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (profile.dnsPreview.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "DNS: ${profile.dnsPreview}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Profili sil",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreeWireGuardGuideCard(
+    onOpenProtonDownloads: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(true) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Ücretsiz Güvenli Config Nasıl Alınır?",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "1. Proton VPN Free (sınırsız ücretsiz veri): account.protonvpn.com adresinden ücretsiz hesap açıp Downloads -> WireGuard configuration bölümünden Hollanda, ABD veya Japonya için .conf veya QR kodu indirin.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "2. İndirdiğiniz .conf dosyasını yukarıdaki '.conf' düğmesiyle seçin veya ekrandaki QR kodu 'QR Tara' ile okutun.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "3. Dilerseniz Cloudflare WARP (wgcf) veya kendi VPS/router WireGuard yapılandırmanızı da doğrudan ekleyebilirsiniz.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenProtonDownloads,
+                        colors = ButtonDefaults.filledTonalButtonColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Proton VPN WireGuard Sayfasını Aç")
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -744,6 +1365,105 @@ private fun ErrorBanner(
 }
 
 @Composable
+private fun InfoBanner(
+    message: String,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = EmeraldPrimary.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onDismiss) {
+                Text("Tamam")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PasteWireGuardDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String, rawConfig: String) -> String?
+) {
+    var profileName by remember { mutableStateOf("") }
+    var configText by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("WireGuard Config Yapıştır") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = profileName,
+                    onValueChange = {
+                        profileName = it
+                        errorMessage = null
+                    },
+                    label = { Text("Profil Adı (İsteğe Bağlı)") },
+                    placeholder = { Text("Örn: Proton Hollanda") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = configText,
+                    onValueChange = {
+                        configText = it
+                        errorMessage = null
+                    },
+                    label = { Text("WireGuard .conf İçeriği") },
+                    placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...\n\n[Peer]\nPublicKey = ...\nEndpoint = ...") },
+                    minLines = 6,
+                    maxLines = 10,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    errorMessage = onSave(profileName, configText)
+                }
+            ) {
+                Text("Ekle")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("İptal")
+            }
+        }
+    )
+}
+
+@Composable
 private fun AddCustomServerDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, url: String, bootstrapIps: String) -> String?
@@ -848,7 +1568,7 @@ private fun SettingsBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "IPv6 DNS Yönlendirmesi",
+                        text = "IPv6 DNS Yönlendirmesi (DoH Modu)",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
@@ -894,7 +1614,7 @@ private fun SettingsBottomSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
             Text(
-                text = "Nasıl Çalışır? PulseDNS, yalnızca sanal DNS IP'sini (/32) yerel VPN tünelinden geçirir. Normal internet trafiğiniz doğrudan Wi-Fi veya mobil veri üzerinden akmaya devam eder; sadece DNS sorguları HTTPS (DoH) ile şifrelenir.",
+                text = "Şifreli DNS modu yalnızca DNS trafiğini HTTPS (DoH) üzerinden geçirir. Tam VPN (WireGuard) modu ise tüm cihaz trafiğinizi uçtan uca şifreli WireGuard tünelinden yönlendirir.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

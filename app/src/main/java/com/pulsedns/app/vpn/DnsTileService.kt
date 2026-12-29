@@ -7,12 +7,22 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.pulsedns.app.MainActivity
+import com.pulsedns.app.PulseDnsApp
+import com.pulsedns.app.model.AppProtectionMode
 import com.pulsedns.app.model.VpnConnectionState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * Quick Settings Tile allowing one-tap toggle of PulseDNS from the Android notification shade.
+ * Quick Settings Tile allowing one-tap toggle of PulseDNS (either DoH or WireGuard mode)
+ * directly from the Android notification shade.
  */
 class DnsTileService : TileService() {
+
+    private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onStartListening() {
         super.onStartListening()
@@ -22,38 +32,66 @@ class DnsTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val state = VpnStateHolder.connectionState.value
+        val app = application as PulseDnsApp
+
         if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
-            DnsVpnService.stop(this)
-        } else {
-            val prepareIntent = VpnService.prepare(this)
-            if (prepareIntent == null) {
-                DnsVpnService.start(this)
-            } else {
-                val launchIntent = Intent(this, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(MainActivity.EXTRA_AUTO_CONNECT, true)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val pendingIntent = PendingIntent.getActivity(
-                        this,
-                        10,
-                        launchIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                    startActivityAndCollapse(pendingIntent)
+            when (VpnStateHolder.connectedMode.value) {
+                AppProtectionMode.WIREGUARD_VPN -> app.wireGuardManager.disconnectAsync()
+                else -> DnsVpnService.stop(this)
+            }
+            updateTileState()
+            return
+        }
+
+        val prepareIntent = VpnService.prepare(this)
+        if (prepareIntent != null) {
+            launchAppForConsent()
+            return
+        }
+
+        tileScope.launch {
+            val wgSettings = app.wireGuardRepository.getCurrentSettings()
+            if (wgSettings.activeMode == AppProtectionMode.WIREGUARD_VPN) {
+                val profile = wgSettings.selectedProfile
+                if (profile != null) {
+                    app.wireGuardManager.connect(profile)
                 } else {
-                    @Suppress("DEPRECATION")
-                    startActivityAndCollapse(launchIntent)
+                    launchAppForConsent()
                 }
+            } else {
+                DnsVpnService.start(this@DnsTileService)
             }
         }
         updateTileState()
     }
 
+    private fun launchAppForConsent() {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_AUTO_CONNECT, true)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                10,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pendingIntent)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(launchIntent)
+        }
+    }
+
     private fun updateTileState() {
         val tile = qsTile ?: return
         val state = VpnStateHolder.connectionState.value
-        val activeServer = VpnStateHolder.activeServer.value
+        val mode = VpnStateHolder.connectedMode.value
+        val activeLabel = when (mode) {
+            AppProtectionMode.WIREGUARD_VPN -> VpnStateHolder.activeWgProfile.value?.name ?: "WireGuard"
+            else -> VpnStateHolder.activeServer.value?.name ?: "DoH Aktif"
+        }
 
         tile.state = when (state) {
             VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING -> Tile.STATE_ACTIVE
@@ -61,11 +99,16 @@ class DnsTileService : TileService() {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when (state) {
-                VpnConnectionState.CONNECTED -> activeServer?.name ?: "Aktif"
+                VpnConnectionState.CONNECTED -> activeLabel
                 VpnConnectionState.CONNECTING -> "Bağlanıyor..."
                 else -> "Kapalı"
             }
         }
         tile.updateTile()
+    }
+
+    override fun onDestroy() {
+        tileScope.cancel()
+        super.onDestroy()
     }
 }
